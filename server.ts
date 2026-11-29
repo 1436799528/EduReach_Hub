@@ -33,6 +33,7 @@ import {
   SUBJECT_CATALOGUE,
   type ExamBody,
 } from './src/lib/subjectCatalogue';
+import { generateAiAnswerProposal, resolveAiProviderConfig } from './src/server/question-import/intelligentIngest';
 import { mockCombinationError, previewPlan } from './src/lib/cbt-config';
 import { httpStatusForErrorMessage, userFacingError as normalizeUserFacingError } from './lib/errors';
 import { getServerSupabaseClient, supabaseFetch } from './lib/supabase-server';
@@ -5509,6 +5510,70 @@ app.get('/api/admin/subject-catalogue/audit', requireCapability('cbt.read'), asy
     log.error('admin.subject_catalogue_audit.failed', { ...errorFacts(error) });
     res.status(503).json({ error: 'Unable to load subject catalogue audit.' });
   }
+});
+
+/**
+ * Safe admin diagnostic for the configured AI provider.
+ * Never returns API keys or secrets.
+ */
+app.get('/api/admin/ai-provider/status', requireCapability('cbt.read'), (_req, res) => {
+  const cfg = resolveAiProviderConfig();
+  res.json({
+    provider: cfg.provider,
+    model: cfg.model,
+    baseUrl: cfg.baseUrl,
+    configured: Boolean(cfg.apiKey),
+    maxOutputTokens: cfg.maxOutputTokens,
+    timeoutMs: cfg.timeoutMs,
+  });
+});
+
+/**
+ * Controlled single-item AI answer proposal test (explicit admin action only).
+ */
+app.post('/api/admin/ai-provider/test', requireCapability('cbt.manage'), async (req, res) => {
+  const cfg = resolveAiProviderConfig();
+  if (!cfg.apiKey) {
+    return res.status(400).json({
+      error: `AI provider (${cfg.provider}) is not configured. Set DEEPSEEK_API_KEY in server environment variables.`,
+      configured: false,
+    });
+  }
+  const sample = await generateAiAnswerProposal(
+    {
+      questionNumber: '1',
+      parentQuestionNumber: null,
+      questionText: String(req.body?.questionText || 'What is the SI unit of force?'),
+      paperInstruction: null,
+      sectionHeading: null,
+      sectionInstruction: null,
+      questionInstruction: null,
+      sharedPassage: null,
+      options: (req.body?.options as Record<string, string>) || { A: 'Joule', B: 'Newton', C: 'Watt', D: 'Pascal' },
+      correctOption: null,
+      explanation: null,
+      questionType: 'mcq',
+      marks: null,
+      answerProvenance: 'UNVERIFIED',
+      answerVerificationStatus: 'unanswered',
+      verificationNotes: null,
+      sourcePage: null,
+    },
+    String(req.body?.examBody || 'JAMB'),
+    String(req.body?.subject || 'Physics'),
+  );
+  res.json({
+    provider: cfg.provider,
+    model: cfg.model,
+    configured: true,
+    proposal: {
+      correctOption: sample.correctOption,
+      explanation: sample.explanation,
+      answerProvenance: sample.answerProvenance,
+      answerVerificationStatus: sample.answerVerificationStatus,
+      verificationNotes: sample.verificationNotes,
+    },
+  });
 });
 
 /**
