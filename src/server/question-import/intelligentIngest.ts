@@ -326,3 +326,63 @@ export async function generateAiAnswerProposal(
     return item;
   }
 }
+
+export interface AiBatchSummary {
+  total: number;
+  processed: number;
+  officialKeyCount: number;
+  aiGeneratedCount: number;
+  pendingCount: number;
+  failedCount: number;
+  items: SegmentedQuestion[];
+}
+
+/**
+ * Processes all eligible unanswered questions in configurable batches
+ * (AI_MAX_ITEMS_PER_IMPORT per batch) so papers with 30+ questions are never
+ * permanently capped at 25. Skips items that already have an answer.
+ */
+export async function processAiBatch(
+  items: SegmentedQuestion[],
+  examBody: string,
+  subject: string,
+  batchSize = Math.max(1, Number(process.env.AI_MAX_ITEMS_PER_IMPORT || 25)),
+  generator: (item: SegmentedQuestion, examBody: string, subject: string) => Promise<SegmentedQuestion> = generateAiAnswerProposal,
+): Promise<AiBatchSummary> {
+  const result: SegmentedQuestion[] = [...items];
+  let aiGeneratedCount = 0;
+  let failedCount = 0;
+
+  const eligibleIndices = result
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => !item.correctOption && item.answerProvenance === 'UNVERIFIED' && item.questionType !== 'theory')
+    .map(({ idx }) => idx);
+
+  for (let offset = 0; offset < eligibleIndices.length; offset += batchSize) {
+    const slice = eligibleIndices.slice(offset, offset + batchSize);
+    for (const idx of slice) {
+      try {
+        const updated = await generator(result[idx], examBody, subject);
+        result[idx] = updated;
+        if (updated.answerProvenance === 'AI_GENERATED') {
+          aiGeneratedCount += 1;
+        }
+      } catch {
+        failedCount += 1;
+      }
+    }
+  }
+
+  const officialKeyCount = result.filter((i) => i.answerProvenance === 'OFFICIAL_KEY').length;
+  const pendingCount = result.filter((i) => !i.correctOption && i.questionType !== 'theory').length;
+
+  return {
+    total: result.length,
+    processed: officialKeyCount + aiGeneratedCount,
+    officialKeyCount,
+    aiGeneratedCount,
+    pendingCount,
+    failedCount,
+    items: result,
+  };
+}

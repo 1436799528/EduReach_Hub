@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectDocumentMetadata,
+  processAiBatch,
   segmentQuestionsWithContext,
   verifyAnswerAgainstKey,
 } from '../src/server/question-import/intelligentIngest';
@@ -93,4 +94,42 @@ ANSWER: A
   const checked = verifyAnswerAgainstKey(items[0], keyMap);
   assert.equal(checked.answerVerificationStatus, 'conflicting');
   assert.match(checked.verificationNotes || '', /Conflict/);
+});
+
+test('ING-5: Processes 30-question paper across batches without capping at 25 and skips already-answered items on retry', async () => {
+  const lines = ['JAMB UTME 2024', 'Mathematics'];
+  for (let i = 1; i <= 30; i += 1) {
+    lines.push(`${i}. Question ${i}?`);
+    lines.push('A. 1');
+    lines.push('B. 2');
+    lines.push('C. 3');
+    lines.push('D. 4');
+  }
+  const items = segmentQuestionsWithContext(lines.join('\n'));
+  assert.equal(items.length, 30);
+
+  let calls = 0;
+  const summary = await processAiBatch(items, 'JAMB', 'Mathematics', 10, async (item) => {
+    calls += 1;
+    return {
+      ...item,
+      correctOption: 'B',
+      explanation: 'Step-by-step solution.',
+      answerProvenance: 'AI_GENERATED',
+      answerVerificationStatus: 'needs_review',
+    };
+  });
+
+  assert.equal(summary.total, 30);
+  assert.equal(summary.aiGeneratedCount, 30);
+  assert.equal(summary.pendingCount, 0);
+  assert.equal(calls, 30);
+
+  // Retry should skip all 30 already-processed items
+  let retryCalls = 0;
+  await processAiBatch(summary.items, 'JAMB', 'Mathematics', 10, async (item) => {
+    retryCalls += 1;
+    return item;
+  });
+  assert.equal(retryCalls, 0);
 });
