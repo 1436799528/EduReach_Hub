@@ -1,4 +1,5 @@
 import type { ExtractedItem } from './extract';
+import { validateSubjectForImport, type ExamBody } from '../../lib/subjectCatalogue';
 
 export type ItemInput = {
   questionText: string;
@@ -89,6 +90,24 @@ export function normaliseItem(item: ItemInput) {
     // Never turn arbitrary client input such as "Banana" into answer B.
     correctOption: clean(item.correctOption).toUpperCase() || null,
   };
+}
+
+/**
+ * Subject gate for imports: raw subject → alias normalisation → canonical
+ * subject → exam-body validation → approve / reject.
+ *
+ * An import can never silently create a new subject. Unknown or
+ * wrong-exam subjects are rejected with a clear reason (for example
+ * `"Use of English" is not an approved WAEC subject in the current
+ * catalogue.`). Aliases resolve to the canonical name, which is what the
+ * pipeline stores. Post-UTME is institution-specific and is validated
+ * against the institution's configured subjects by the caller.
+ */
+export function validateImportSubject(
+  examBody: ExamBody,
+  rawSubject: string,
+): { ok: true; canonicalName: string; canonicalKey: string; viaAlias: boolean } | { ok: false; error: string } {
+  return validateSubjectForImport(examBody, rawSubject);
 }
 
 /** Normalised text used for duplicate detection inside one import and against a bank. */

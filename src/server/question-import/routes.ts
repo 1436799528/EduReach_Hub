@@ -31,7 +31,9 @@ import {
   extensionOf,
   type ExtractedItem,
 } from './extract';
-import { normaliseItem, questionFingerprint, validateItem } from './validate';
+import { normaliseItem, questionFingerprint, validateImportSubject, validateItem } from './validate';
+import { generateAiAnswerProposal, resolveAiProviderConfig } from './intelligentIngest';
+import { slugify } from '../../lib/subjectCatalogue';
 import { errorFacts, log } from '../../../lib/observability';
 
 const BUCKET = 'past-questions';
@@ -120,6 +122,47 @@ function normaliseExamBody(value: string): 'JAMB' | 'WAEC' | 'NECO' | 'POST-UTME
   const body = value.trim().toUpperCase().replace(/\s+/g, '-');
   if (body === 'POST-UTME' || body === 'POSTUTME') return 'POST-UTME';
   return ['JAMB', 'WAEC', 'NECO'].includes(body) ? (body as 'JAMB' | 'WAEC' | 'NECO') : null;
+}
+
+/**
+ * Resolve an import subject to its canonical name for the bank's exam body.
+ * JAMB/WAEC/NECO use the national catalogue; Post-UTME uses the bank's
+ * institution configuration. Returns an error string when the subject is not
+ * approved — the import is rejected, never silently assigned elsewhere.
+ */
+async function resolveImportSubject(
+  supabase: Db,
+  examBody: 'JAMB' | 'WAEC' | 'NECO' | 'POST-UTME',
+  institutionId: string | null,
+  rawSubject: string,
+): Promise<{ ok: true; canonicalName: string } | { ok: false; error: string }> {
+  if (examBody !== 'POST-UTME') {
+    const result = validateImportSubject(examBody, rawSubject);
+    return result.ok ? { ok: true, canonicalName: result.canonicalName } : { ok: false, error: result.error };
+  }
+  if (!institutionId) {
+    return { ok: false, error: 'Post-UTME imports require a bank with an institution configured. Choose an institution-specific bank.' };
+  }
+  const { data, error } = await supabase
+    .from('post_utme_institution_subjects')
+    .select('subject_name')
+    .eq('institution_id', institutionId)
+    .eq('approved', true);
+  if (error) {
+    // Table not yet migrated (staging): do not block legacy Post-UTME imports.
+    log.warn('question_import.post_utme_subjects_unavailable', { ...errorFacts(error) });
+    return { ok: true, canonicalName: rawSubject };
+  }
+  const rows = (data || []) as Array<{ subject_name: string }>;
+  if (!rows.length) {
+    return { ok: false, error: 'No approved Post-UTME subjects are configured for this institution. Configure them before importing.' };
+  }
+  const key = slugify(rawSubject);
+  const match = rows.find((row) => slugify(String(row.subject_name || '')) === key);
+  if (!match) {
+    return { ok: false, error: `"${rawSubject}" is not an approved Post-UTME subject for this institution.` };
+  }
+  return { ok: true, canonicalName: String(match.subject_name) };
 }
 
 function safeFilename(filename: string): string {
@@ -264,17 +307,61 @@ async function processImport(importId: string, deps: RouteDeps): Promise<void> {
 
     const existing = await loadBankTexts(supabase, claimed.exam_id);
     const seen = new Map<string, number>();
-    const payload = extraction.items.map((item) => {
-      const fingerprint = questionFingerprint(item.questionText);
-      const duplicateOf = existing.get(fingerprint) || null;
-      const repeated = seen.get(fingerprint);
-      if (repeated) {
-        item.rawText = item.rawText ? `${item.rawText}\n\n(Repeats the text of question ${repeated}.)` : '';
-      } else {
-        seen.set(fingerprint, item.sourceIndex);
-      }
-      return payloadFor(item, duplicateOf);
-    });
+    const aiEnabled = Boolean(resolveAiProviderConfig().apiKey);
+    const aiLimit = Math.max(0, Number(process.env.AI_MAX_ITEMS_PER_IMPORT || 25));
+    let aiCount = 0;
+
+    const payload = await Promise.all(
+      extraction.items.map(async (item) => {
+        const fingerprint = questionFingerprint(item.questionText);
+        const duplicateOf = existing.get(fingerprint) || null;
+        const repeated = seen.get(fingerprint);
+        if (repeated) {
+          item.rawText = item.rawText ? `${item.rawText}\n\n(Repeats the text of question ${repeated}.)` : '';
+        } else {
+          seen.set(fingerprint, item.sourceIndex);
+        }
+        if (aiEnabled && !item.correctOption && aiCount < aiLimit) {
+          aiCount += 1;
+          const proposed = await generateAiAnswerProposal(
+            {
+              questionNumber: String(item.sourceIndex),
+              parentQuestionNumber: null,
+              questionText: item.questionText,
+              paperInstruction: null,
+              sectionHeading: null,
+              sectionInstruction: null,
+              questionInstruction: null,
+              sharedPassage: null,
+              options: {
+                ...(item.optionA ? { A: item.optionA } : {}),
+                ...(item.optionB ? { B: item.optionB } : {}),
+                ...(item.optionC ? { C: item.optionC } : {}),
+                ...(item.optionD ? { D: item.optionD } : {}),
+                ...(item.optionE ? { E: item.optionE } : {}),
+              },
+              correctOption: null,
+              explanation: item.explanation || null,
+              questionType: 'mcq',
+              marks: null,
+              answerProvenance: 'UNVERIFIED',
+              answerVerificationStatus: 'unanswered',
+              verificationNotes: null,
+              sourcePage: null,
+            },
+            claimed.exam_body,
+            claimed.subject,
+          );
+          if (proposed.correctOption && ['A', 'B', 'C', 'D'].includes(proposed.correctOption)) {
+            item.correctOption = proposed.correctOption as 'A' | 'B' | 'C' | 'D';
+          }
+          if (proposed.explanation) {
+            item.explanation = proposed.explanation;
+          }
+        }
+        return payloadFor(item, duplicateOf);
+      }),
+    );
 
     const warnings = [...extraction.warnings];
     const fifth = payload.filter((item) => item.optionE).length;
@@ -403,7 +490,7 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
         const supabase = assertSupabase(deps);
         const { data: exam, error: examError } = await supabase
           .from('cbt_exams')
-          .select('id,exam_body,title,is_active')
+          .select('id,exam_body,title,is_active,institution_id')
           .eq('id', examId)
           .maybeSingle();
         if (examError) throw examError;
@@ -411,6 +498,16 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
         const examBody = normaliseExamBody(String(exam.exam_body || ''));
         if (!examBody)
           return res.status(400).json({ error: 'That bank does not belong to a supported examination body.' });
+
+        // Subject gate: an import can never silently create a new subject.
+        const resolvedSubject = await resolveImportSubject(
+          supabase,
+          examBody,
+          (exam as { institution_id?: string | null }).institution_id || null,
+          subject,
+        );
+        if (!resolvedSubject.ok) return res.status(400).json({ error: resolvedSubject.error });
+        const canonicalSubject = resolvedSubject.canonicalName;
 
         const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
         const { data: existingRows, error: existingError } = await supabase
@@ -422,11 +519,11 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
           .limit(5);
         if (existingError) throw existingError;
         const existing = ((existingRows || []) as Array<{ subject: string }>).find(
-          (row) => String(row.subject).trim().toLowerCase() === subject.toLowerCase(),
+          (row) => String(row.subject).trim().toLowerCase() === canonicalSubject.toLowerCase(),
         );
         if (existing) return res.status(200).json({ item: existing, duplicate: true });
 
-        const path = storagePath(examBody, paperYear, subject, filename);
+        const path = storagePath(examBody, paperYear, canonicalSubject, filename);
         const { error: uploadError } = await supabase.storage.from(BUCKET).upload(path, buffer, {
           contentType: MIME_BY_EXTENSION[extension] || 'application/octet-stream',
           cacheControl: '3600',
@@ -440,7 +537,7 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
           .insert({
             exam_id: examId,
             exam_body: examBody,
-            subject,
+            subject: canonicalSubject,
             paper_year: paperYear,
             source_name: sourceName,
             source_url: sourceUrl,
@@ -471,7 +568,7 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
             filename: safeFilename(filename),
             bytes: buffer.length,
             exam_id: examId,
-            subject,
+            subject: canonicalSubject,
             paper_year: paperYear,
           },
         });
@@ -865,14 +962,17 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
 
         let examId = current.exam_id as string;
         let examBody: string | null = null;
-        if (req.body?.examId !== undefined) {
-          examId = trimmed(req.body.examId, 64);
-          if (!/^[0-9a-f-]{36}$/i.test(examId)) {
-            return res.status(400).json({ error: 'Choose a valid examination bank.' });
+        let institutionId: string | null = null;
+        if (req.body?.examId !== undefined || examBody === 'POST-UTME') {
+          if (req.body?.examId !== undefined) {
+            examId = trimmed(req.body.examId, 64);
+            if (!/^[0-9a-f-]{36}$/i.test(examId)) {
+              return res.status(400).json({ error: 'Choose a valid examination bank.' });
+            }
           }
           const { data: exam, error: examError } = await supabase
             .from('cbt_exams')
-            .select('id,exam_body,is_active')
+            .select('id,exam_body,is_active,institution_id')
             .eq('id', examId)
             .maybeSingle();
           if (examError) throw examError;
@@ -880,11 +980,21 @@ export function registerQuestionImportRoutes(app: Express, deps: RouteDeps): voi
           examBody = normaliseExamBody(String(exam.exam_body || ''));
           if (!examBody)
             return res.status(400).json({ error: 'That bank does not belong to a supported examination body.' });
+          institutionId = (exam as { institution_id?: string | null }).institution_id || null;
         }
 
-        const subject =
+        const rawSubject =
           req.body?.subject === undefined ? current.subject : trimmed(req.body.subject, MAX_SUBJECT_LENGTH);
-        if (!subject) return res.status(400).json({ error: 'Choose or enter the subject.' });
+        if (!rawSubject) return res.status(400).json({ error: 'Choose or enter the subject.' });
+
+        const normalisedBody = normaliseExamBody(String(examBody || ''));
+        if (!normalisedBody) {
+          return res.status(400).json({ error: 'That bank does not belong to a supported examination body.' });
+        }
+
+        const resolvedPatchSubject = await resolveImportSubject(supabase, normalisedBody, institutionId, rawSubject);
+        if (!resolvedPatchSubject.ok) return res.status(400).json({ error: resolvedPatchSubject.error });
+        const subject = resolvedPatchSubject.canonicalName;
 
         let paperYear: number | null = current.paper_year;
         if (req.body?.paperYear !== undefined) {

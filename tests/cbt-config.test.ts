@@ -152,7 +152,7 @@ test('JAMB subject groups are limited to Science, Commercial and Arts without du
 
   assert.ok(science.includes('Physics'));
   assert.ok(!science.includes('Financial Accounting'));
-  assert.ok(commercial.includes('Financial Accounting'));
+  assert.ok(commercial.includes('Principles of Accounts'));
   assert.ok(arts.includes('Visual Art'));
   assert.ok(!arts.includes('Further Mathematics'));
   assert.ok(!science.some(isEnglishSubject), 'English is compulsory and is not an optional dropdown value');

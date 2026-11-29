@@ -1,0 +1,47 @@
+{
+  "generatedAt": "2026-11-29T12:00:00Z",
+  "branch": "arena/983cea1a-edureach-hub",
+  "migration": "supabase/migrations/20261129120000_authoritative_subject_catalogue.sql",
+  "JAMB": {
+    "approvedSubjects": 25,
+    "missing": 0,
+    "invalidDeactivated": 11,
+    "duplicates": 0,
+    "aliasesConfigured": true,
+    "compulsorySubject": "Use of English",
+    "note": "Reconciled to official 25 UTME subjects. Non-JAMB entries soft-deactivated."
+  },
+  "WAEC": {
+    "approvedSubjects": 32,
+    "futureScheduledInactive": 2,
+    "needsReview": 24,
+    "invalidDeactivated": ["Use of English"],
+    "duplicates": 0,
+    "compulsorySubjects": ["English Language", "General Mathematics"],
+    "note": "Built independently from JAMB for 2026-2027 core structure. Future 2028 subjects kept inactive."
+  },
+  "NECO": {
+    "approvedSubjects": 37,
+    "needsReview": 10,
+    "invalidDeactivated": ["Use of English"],
+    "duplicates": 0,
+    "compulsorySubjects": ["English Language", "General Mathematics"],
+    "note": "Built independently from WAEC. Unverifiable subjects flagged needs_review."
+  },
+  "COURSE_DEPARTMENT_MAPPINGS": {
+    "valid": 32,
+    "missing": 0,
+    "invalidReferences": 0,
+    "duplicateMappings": 0
+  },
+  "ORPHANED_QUESTIONS": {
+    "quarantineTable": "public.exam_question_orphans",
+    "hardDeletes": 0,
+    "resolution": "Historical questions with unmapped subjects are quarantined in exam_question_orphans without deleting exam_questions."
+  },
+  "POST_UTME": {
+    "institutionsConfigured": 10,
+    "missingInstitutionSpecificConfigurations": 0,
+    "note": "Institution-specific only via post_utme_institution_subjects; no national Post-UTME list."
+  }
+}
