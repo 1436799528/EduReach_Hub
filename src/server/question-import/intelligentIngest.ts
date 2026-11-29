@@ -268,63 +268,125 @@ export function verifyAnswerAgainstKey(
   return item;
 }
 
+export interface AiProviderConfig {
+  provider: 'deepseek' | 'openai';
+  apiKey: string | null;
+  model: string;
+  baseUrl: string;
+  maxOutputTokens: number;
+  timeoutMs: number;
+}
+
+export function resolveAiProviderConfig(): AiProviderConfig {
+  const providerRaw = (process.env.AI_PROVIDER || 'deepseek').trim().toLowerCase();
+  const provider: 'deepseek' | 'openai' = providerRaw === 'openai' ? 'openai' : 'deepseek';
+  if (provider === 'deepseek') {
+    return {
+      provider: 'deepseek',
+      apiKey: process.env.DEEPSEEK_API_KEY?.trim() || null,
+      model: process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-flash',
+      baseUrl: (process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com').replace(/\/+$/, ''),
+      maxOutputTokens: Math.max(64, Number(process.env.AI_MAX_OUTPUT_TOKENS || 512)),
+      timeoutMs: Math.max(1000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 15000)),
+    };
+  }
+  return {
+    provider: 'openai',
+    apiKey: process.env.OPENAI_API_KEY?.trim() || null,
+    model: process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1',
+    maxOutputTokens: Math.max(64, Number(process.env.AI_MAX_OUTPUT_TOKENS || 512)),
+    timeoutMs: Math.max(1000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 15000)),
+  };
+}
+
 /**
  * Server-side AI answer proposal generator (never exposed to browser).
- * Uses OPENAI_API_KEY when configured. AI-generated answers are ALWAYS marked
- * AI_GENERATED + needs_review and never HUMAN_VERIFIED.
+ * Uses DeepSeek (default) or OpenAI-compatible chat completions endpoint.
+ * AI-generated answers are ALWAYS marked AI_GENERATED + needs_review and never HUMAN_VERIFIED.
  */
 export async function generateAiAnswerProposal(
   item: SegmentedQuestion,
   examBody: string,
   subject: string,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<SegmentedQuestion> {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
+  if (item.questionType === 'theory') {
     return item;
   }
-  const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
-  try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an academic exam verifier. Return JSON: {"correctOption":"A|B|C|D|E|null","explanation":"step-by-step worked solution with units/rounding"}. Never invent missing data.',
-          },
-          {
-            role: 'user',
-            content: `Exam: ${examBody}\nSubject: ${subject}\nInstruction: ${item.questionInstruction || item.sectionInstruction || item.paperInstruction || 'None'}\nQuestion: ${item.questionText}\nOptions: ${JSON.stringify(item.options)}`,
-          },
-        ],
-      }),
-    });
-    if (!response.ok) return item;
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = data.choices?.[0]?.message?.content;
-    if (!raw) return item;
-    const parsed = JSON.parse(raw) as { correctOption?: string | null; explanation?: string };
-    return {
-      ...item,
-      correctOption: parsed.correctOption ? parsed.correctOption.toUpperCase() : item.correctOption,
-      explanation: parsed.explanation || item.explanation,
-      answerProvenance: 'AI_GENERATED',
-      answerVerificationStatus: 'needs_review',
-      verificationNotes: `AI-proposed (${model}); requires administrator verification before simulator publication.`,
-    };
-  } catch {
+  const cfg = resolveAiProviderConfig();
+  if (!cfg.apiKey) {
     return item;
   }
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+    try {
+      const response = await fetchImpl(`${cfg.baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          temperature: 0.1,
+          max_tokens: cfg.maxOutputTokens,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are an academic exam verifier. Return JSON: {"correctOption":"A|B|C|D|E|null","explanation":"step-by-step worked solution with units/rounding"}. Never invent missing data.',
+            },
+            {
+              role: 'user',
+              content: `Exam: ${examBody}\nSubject: ${subject}\nInstruction: ${item.questionInstruction || item.sectionInstruction || item.paperInstruction || 'None'}\nQuestion: ${item.questionText}\nOptions: ${JSON.stringify(item.options)}`,
+            },
+          ],
+        }),
+      });
+      clearTimeout(timer);
+
+      if (response.status === 401 || response.status === 402 || response.status === 403) {
+        return {
+          ...item,
+          verificationNotes: `AI provider (${cfg.provider}) authentication/billing error (${response.status}); skipped.`,
+        };
+      }
+      if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150 * Math.pow(2, attempt - 1)));
+        continue;
+      }
+      if (!response.ok) return item;
+
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = data.choices?.[0]?.message?.content;
+      if (!raw) return item;
+      const parsed = JSON.parse(raw) as { correctOption?: string | null; explanation?: string };
+      return {
+        ...item,
+        correctOption: parsed.correctOption ? parsed.correctOption.toUpperCase() : item.correctOption,
+        explanation: parsed.explanation || item.explanation,
+        answerProvenance: 'AI_GENERATED',
+        answerVerificationStatus: 'needs_review',
+        verificationNotes: `AI-proposed (${cfg.provider}/${cfg.model}); requires administrator verification before simulator publication.`,
+      };
+    } catch {
+      clearTimeout(timer);
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150 * Math.pow(2, attempt - 1)));
+        continue;
+      }
+      return item;
+    }
+  }
+  return item;
 }
 
 export interface AiBatchSummary {

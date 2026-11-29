@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectDocumentMetadata,
+  generateAiAnswerProposal,
   processAiBatch,
+  resolveAiProviderConfig,
   segmentQuestionsWithContext,
   verifyAnswerAgainstKey,
 } from '../src/server/question-import/intelligentIngest';
@@ -132,4 +134,73 @@ test('ING-5: Processes 30-question paper across batches without capping at 25 an
     return item;
   });
   assert.equal(retryCalls, 0);
+});
+
+test('ING-6: DeepSeek is default provider and does not require OPENAI_API_KEY', () => {
+  const prevProvider = process.env.AI_PROVIDER;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  delete process.env.AI_PROVIDER;
+  delete process.env.OPENAI_API_KEY;
+  const cfg = resolveAiProviderConfig();
+  assert.equal(cfg.provider, 'deepseek');
+  assert.equal(cfg.model, 'deepseek-flash');
+  assert.equal(cfg.baseUrl, 'https://api.deepseek.com');
+  if (prevProvider !== undefined) process.env.AI_PROVIDER = prevProvider;
+  if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+});
+
+test('ING-7: DeepSeek proposal sets AI_GENERATED + needs_review and never HUMAN_VERIFIED', async () => {
+  const prevKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = 'sk-test-mock';
+  const [item] = segmentQuestionsWithContext('1. 2 + 2 = ?\nA. 3\nB. 4\nC. 5\nD. 6');
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ correctOption: 'B', explanation: '2 + 2 equals 4.' }) } }],
+      }),
+      { status: 200 },
+    )) as unknown as typeof fetch;
+
+  const res = await generateAiAnswerProposal(item, 'JAMB', 'Mathematics', mockFetch);
+  assert.equal(res.correctOption, 'B');
+  assert.equal(res.answerProvenance, 'AI_GENERATED');
+  assert.equal(res.answerVerificationStatus, 'needs_review');
+  if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+  else delete process.env.DEEPSEEK_API_KEY;
+});
+
+test('ING-8: Missing DeepSeek API key leaves item UNVERIFIED safely', async () => {
+  const prevKey = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  const [item] = segmentQuestionsWithContext('1. 2 + 2 = ?\nA. 3\nB. 4\nC. 5\nD. 6');
+  const res = await generateAiAnswerProposal(item, 'JAMB', 'Mathematics');
+  assert.equal(res.answerProvenance, 'UNVERIFIED');
+  assert.equal(res.answerVerificationStatus, 'unanswered');
+  if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+});
+
+test('ING-9: Permanent 401/402 does not retry; 429 retries and malformed JSON falls back safely', async () => {
+  const prevKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = 'sk-test-mock';
+  const [item] = segmentQuestionsWithContext('1. 2 + 2 = ?\nA. 3\nB. 4\nC. 5\nD. 6');
+
+  let authCalls = 0;
+  const authRes = await generateAiAnswerProposal(item, 'JAMB', 'Mathematics', (async () => {
+    authCalls += 1;
+    return new Response('Unauthorized', { status: 401 });
+  }) as unknown as typeof fetch);
+  assert.equal(authCalls, 1);
+  assert.match(authRes.verificationNotes || '', /401/);
+
+  let rateCalls = 0;
+  const rateRes = await generateAiAnswerProposal(item, 'JAMB', 'Mathematics', (async () => {
+    rateCalls += 1;
+    if (rateCalls === 1) return new Response('Rate limit', { status: 429 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'not-json' } }] }), { status: 200 });
+  }) as unknown as typeof fetch);
+  assert.equal(rateCalls, 3);
+  assert.equal(rateRes.answerProvenance, 'UNVERIFIED');
+
+  if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+  else delete process.env.DEEPSEEK_API_KEY;
 });

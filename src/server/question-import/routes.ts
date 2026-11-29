@@ -32,7 +32,7 @@ import {
   type ExtractedItem,
 } from './extract';
 import { normaliseItem, questionFingerprint, validateImportSubject, validateItem } from './validate';
-import { generateAiAnswerProposal } from './intelligentIngest';
+import { generateAiAnswerProposal, resolveAiProviderConfig } from './intelligentIngest';
 import { slugify } from '../../lib/subjectCatalogue';
 import { errorFacts, log } from '../../../lib/observability';
 
@@ -307,7 +307,7 @@ async function processImport(importId: string, deps: RouteDeps): Promise<void> {
 
     const existing = await loadBankTexts(supabase, claimed.exam_id);
     const seen = new Map<string, number>();
-    const aiEnabled = Boolean(process.env.OPENAI_API_KEY?.trim());
+    const aiEnabled = Boolean(resolveAiProviderConfig().apiKey);
     const aiLimit = Math.max(0, Number(process.env.AI_MAX_ITEMS_PER_IMPORT || 25));
     let aiCount = 0;
 
