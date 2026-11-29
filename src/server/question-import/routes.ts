@@ -32,6 +32,7 @@ import {
   type ExtractedItem,
 } from './extract';
 import { normaliseItem, questionFingerprint, validateImportSubject, validateItem } from './validate';
+import { generateAiAnswerProposal } from './intelligentIngest';
 import { slugify } from '../../lib/subjectCatalogue';
 import { errorFacts, log } from '../../../lib/observability';
 
@@ -306,17 +307,61 @@ async function processImport(importId: string, deps: RouteDeps): Promise<void> {
 
     const existing = await loadBankTexts(supabase, claimed.exam_id);
     const seen = new Map<string, number>();
-    const payload = extraction.items.map((item) => {
-      const fingerprint = questionFingerprint(item.questionText);
-      const duplicateOf = existing.get(fingerprint) || null;
-      const repeated = seen.get(fingerprint);
-      if (repeated) {
-        item.rawText = item.rawText ? `${item.rawText}\n\n(Repeats the text of question ${repeated}.)` : '';
-      } else {
-        seen.set(fingerprint, item.sourceIndex);
-      }
-      return payloadFor(item, duplicateOf);
-    });
+    const aiEnabled = Boolean(process.env.OPENAI_API_KEY?.trim());
+    const aiLimit = Math.max(0, Number(process.env.AI_MAX_ITEMS_PER_IMPORT || 25));
+    let aiCount = 0;
+
+    const payload = await Promise.all(
+      extraction.items.map(async (item) => {
+        const fingerprint = questionFingerprint(item.questionText);
+        const duplicateOf = existing.get(fingerprint) || null;
+        const repeated = seen.get(fingerprint);
+        if (repeated) {
+          item.rawText = item.rawText ? `${item.rawText}\n\n(Repeats the text of question ${repeated}.)` : '';
+        } else {
+          seen.set(fingerprint, item.sourceIndex);
+        }
+        if (aiEnabled && !item.correctOption && aiCount < aiLimit) {
+          aiCount += 1;
+          const proposed = await generateAiAnswerProposal(
+            {
+              questionNumber: String(item.sourceIndex),
+              parentQuestionNumber: null,
+              questionText: item.questionText,
+              paperInstruction: null,
+              sectionHeading: null,
+              sectionInstruction: null,
+              questionInstruction: null,
+              sharedPassage: null,
+              options: {
+                ...(item.optionA ? { A: item.optionA } : {}),
+                ...(item.optionB ? { B: item.optionB } : {}),
+                ...(item.optionC ? { C: item.optionC } : {}),
+                ...(item.optionD ? { D: item.optionD } : {}),
+                ...(item.optionE ? { E: item.optionE } : {}),
+              },
+              correctOption: null,
+              explanation: item.explanation || null,
+              questionType: 'mcq',
+              marks: null,
+              answerProvenance: 'UNVERIFIED',
+              answerVerificationStatus: 'unanswered',
+              verificationNotes: null,
+              sourcePage: null,
+            },
+            claimed.exam_body,
+            claimed.subject,
+          );
+          if (proposed.correctOption && ['A', 'B', 'C', 'D'].includes(proposed.correctOption)) {
+            item.correctOption = proposed.correctOption as 'A' | 'B' | 'C' | 'D';
+          }
+          if (proposed.explanation) {
+            item.explanation = proposed.explanation;
+          }
+        }
+        return payloadFor(item, duplicateOf);
+      }),
+    );
 
     const warnings = [...extraction.warnings];
     const fifth = payload.filter((item) => item.optionE).length;
