@@ -4,6 +4,7 @@
  */
 
 import { jambSubjectCatalog } from '../data/examPreparation';
+import { approvedSubjectsForExam, resolveSubject, slugify, type ExamBody } from './subjectCatalogue';
 
 export type CatalogExam = {
   id: string;
@@ -146,6 +147,38 @@ export function isEnglishSubject(value: string): boolean {
   return normalizeSubject(value) === 'english';
 }
 
+/**
+ * Exam-aware canonical key (catalogue identity).
+ *
+ * `normalizeSubject()` above is a *session* key: within one bank (one exam
+ * body) collapsing the English spellings is unambiguous. Catalogue identity
+ * is exam-specific — JAMB `Use of English` (`use-of-english`) and WAEC/NECO
+ * `English Language` (`english-language`) are different subjects in different
+ * bodies. Use this for catalogue, import and cross-body comparisons; it
+ * resolves aliases through `subjectCatalogue` and falls back to the slug.
+ */
+export function normalizeSubjectForExam(value: string, examBody: string): string {
+  const body = String(examBody || '').trim().toUpperCase().replace(/_/g, '-') as ExamBody;
+  if (body === 'JAMB' || body === 'WAEC' || body === 'NECO') {
+    const resolved = resolveSubject(body, String(value || ''));
+    if (resolved.status === 'canonical' || resolved.status === 'alias') {
+      return resolved.subject.canonicalKey;
+    }
+    if (resolved.status === 'invalid' && resolved.subject) {
+      return resolved.subject.canonicalKey;
+    }
+  }
+  return slugify(String(value || ''));
+}
+
+/** Canonical compulsory-subject keys for catalogue/import checks. */
+export function compulsoryCanonicalKeys(examBodyOrKey: string): string[] {
+  const body = String(examBodyOrKey || '').trim().toUpperCase();
+  if (body.includes('POST')) return [];
+  if (body === 'JAMB' || body === 'UTME' || body.includes('JAMB')) return ['use-of-english'];
+  return [];
+}
+
 export type JambSubjectGroup = 'Science' | 'Commercial' | 'Arts';
 
 export function jambSubjectsForGroup(
@@ -163,9 +196,14 @@ export function jambSubjectsForGroup(
       ? [...jambSubjectCatalog.Commercial, ...jambSubjectCatalog['Social Science']]
       : [...jambSubjectCatalog['Arts & Humanities'], ...jambSubjectCatalog['Social Science']];
   const databaseGroup = group === 'Arts' ? 'Arts' : group;
+  // Only approved JAMB subjects may enter the JAMB picker. Legacy catalogue
+  // rows for WAEC/NECO subjects (or deprecated JAMB rows) must never leak
+  // into JAMB selection, even when the database still holds them inactive.
+  const approvedJambKeys = new Set(approvedSubjectsForExam('JAMB').map((entry) => entry.canonicalKey));
   const catalogSubjects = databaseSubjects
     .filter((entry) => entry.subject_group === databaseGroup)
-    .map((entry) => entry.subject_name);
+    .map((entry) => entry.subject_name)
+    .filter((name) => approvedJambKeys.has(normalizeSubjectForExam(name, 'JAMB')));
   return Array.from(new Map(
     [...staticSubjects, ...catalogSubjects]
       .filter((subject) => !isEnglishSubject(subject))

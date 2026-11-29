@@ -1,3 +1,5 @@
+import { COURSE_REQUIREMENTS, approvedSubjectsForExam } from '../lib/subjectCatalogue';
+
 export type ExamSetupKey = 'jamb' | 'waec' | 'neco' | 'post-utme';
 
 export type JambCourse = {
@@ -10,59 +12,42 @@ export type JambCourse = {
  * A transparent starting catalogue for the subject-combination wizard. JAMB
  * and institutions can change requirements, so the setup page always tells a
  * student to confirm the current brochure before registration.
+ *
+ * Derived from the canonical catalogue (`src/lib/subjectCatalogue.ts`):
+ * every subject here is an approved JAMB subject. The legacy `CRS / IRS`
+ * composite is resolved to Christian Religious Studies (Islamic Studies is
+ * the alternative); `Literature in English` is the canonical
+ * `Literature-in-English`.
  */
-export const jambCourses: JambCourse[] = [
-  { name: 'Medicine and Surgery', department: 'Medicine & Health', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Nursing Science', department: 'Medicine & Health', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Medical Laboratory Science', department: 'Medicine & Health', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Pharmacy', department: 'Medicine & Health', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Biochemistry', department: 'Science', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Microbiology', department: 'Science', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Physics', department: 'Science', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Chemistry', department: 'Science', subjects: ['Use of English', 'Mathematics', 'Chemistry', 'Physics'] },
-  { name: 'Mathematics', department: 'Science', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Computer Science', department: 'Science', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Statistics', department: 'Science', subjects: ['Use of English', 'Mathematics', 'Physics', 'Economics'] },
-  { name: 'Civil Engineering', department: 'Engineering', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Electrical / Electronics Engineering', department: 'Engineering', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Mechanical Engineering', department: 'Engineering', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Chemical Engineering', department: 'Engineering', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Architecture', department: 'Engineering', subjects: ['Use of English', 'Mathematics', 'Physics', 'Chemistry'] },
-  { name: 'Accounting', department: 'Commercial', subjects: ['Use of English', 'Mathematics', 'Economics', 'Government'] },
-  { name: 'Business Administration', department: 'Commercial', subjects: ['Use of English', 'Mathematics', 'Economics', 'Government'] },
-  { name: 'Banking and Finance', department: 'Commercial', subjects: ['Use of English', 'Mathematics', 'Economics', 'Government'] },
-  { name: 'Marketing', department: 'Commercial', subjects: ['Use of English', 'Mathematics', 'Economics', 'Commerce'] },
-  { name: 'Economics', department: 'Social Science', subjects: ['Use of English', 'Mathematics', 'Economics', 'Government'] },
-  { name: 'Political Science', department: 'Social Science', subjects: ['Use of English', 'Government', 'Economics', 'History'] },
-  { name: 'Mass Communication', department: 'Social Science', subjects: ['Use of English', 'Literature in English', 'Government', 'Economics'] },
-  { name: 'Psychology', department: 'Social Science', subjects: ['Use of English', 'Biology', 'Economics', 'Government'] },
-  { name: 'Sociology', department: 'Social Science', subjects: ['Use of English', 'Government', 'Economics', 'Biology'] },
-  { name: 'Law', department: 'Arts & Humanities', subjects: ['Use of English', 'Literature in English', 'Government', 'CRS / IRS'] },
-  { name: 'English and Literary Studies', department: 'Arts & Humanities', subjects: ['Use of English', 'Literature in English', 'Government', 'CRS / IRS'] },
-  { name: 'History and International Studies', department: 'Arts & Humanities', subjects: ['Use of English', 'History', 'Government', 'Literature in English'] },
-  { name: 'Theatre and Film Studies', department: 'Arts & Humanities', subjects: ['Use of English', 'Literature in English', 'Government', 'CRS / IRS'] },
-  { name: 'Education and Biology', department: 'Education', subjects: ['Use of English', 'Biology', 'Chemistry', 'Physics'] },
-  { name: 'Education and English', department: 'Education', subjects: ['Use of English', 'Literature in English', 'Government', 'CRS / IRS'] },
-  { name: 'Business Education', department: 'Education', subjects: ['Use of English', 'Mathematics', 'Economics', 'Government'] },
-];
+export const jambCourses: JambCourse[] = COURSE_REQUIREMENTS.map((course) => ({
+  name: course.courseName,
+  department: course.department as JambCourse['department'],
+  subjects: [...course.requiredSubjects],
+}));
 
 export const jambDepartments = ['All departments', ...Array.from(new Set(jambCourses.map((course) => course.department)))];
 
+const JAMB_APPROVED = new Set(approvedSubjectsForExam('JAMB').map((entry) => entry.canonicalName));
+
+function jambOnly(names: string[]): string[] {
+  return names.filter((name) => JAMB_APPROVED.has(name));
+}
+
 /**
- * Subject choices shown in the JAMB setup dropdowns. The catalogue is a
- * practical starter set grouped by interest area; it is not a claim that every
+ * Subject choices shown in the JAMB setup dropdowns. Grouped by interest
+ * area from the 25 approved JAMB subjects only; it is not a claim that every
  * institution accepts every combination. The setup page keeps the official
  * brochure reminder visible and lets a student choose a different subject when
  * their current course guide requires it.
  */
 export const jambSubjectCatalog: Record<JambCourse['department'], string[]> = {
-  Science: ['Use of English', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'Agricultural Science', 'Economics', 'Geography', 'Further Mathematics'],
-  Engineering: ['Use of English', 'Mathematics', 'Physics', 'Chemistry', 'Biology', 'Agricultural Science', 'Economics', 'Geography', 'Further Mathematics'],
-  'Medicine & Health': ['Use of English', 'Biology', 'Chemistry', 'Physics', 'Mathematics', 'Agricultural Science', 'Economics'],
-  'Arts & Humanities': ['Use of English', 'Literature in English', 'Government', 'History', 'Economics', 'Geography', 'Christian Religious Studies', 'Islamic Religious Studies', 'CRS / IRS', 'French', 'Arabic'],
-  'Social Science': ['Use of English', 'Mathematics', 'Economics', 'Government', 'Biology', 'Geography', 'History', 'Commerce', 'Literature in English'],
-  Commercial: ['Use of English', 'Mathematics', 'Economics', 'Commerce', 'Financial Accounting', 'Government', 'Geography', 'Marketing', 'Business Studies'],
-  Education: ['Use of English', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'Literature in English', 'Government', 'Economics', 'Agricultural Science', 'CRS / IRS'],
+  Science: jambOnly(['Use of English', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'Agriculture', 'Economics', 'Geography', 'Computer Studies', 'Physical and Health Education']),
+  Engineering: jambOnly(['Use of English', 'Mathematics', 'Physics', 'Chemistry', 'Biology', 'Agriculture', 'Economics', 'Geography', 'Computer Studies']),
+  'Medicine & Health': jambOnly(['Use of English', 'Biology', 'Chemistry', 'Physics', 'Mathematics', 'Agriculture', 'Economics']),
+  'Arts & Humanities': jambOnly(['Use of English', 'Literature-in-English', 'Government', 'History', 'Economics', 'Geography', 'Christian Religious Studies', 'Islamic Studies', 'French', 'Arabic', 'Art', 'Music', 'Hausa', 'Igbo', 'Yoruba']),
+  'Social Science': jambOnly(['Use of English', 'Mathematics', 'Economics', 'Government', 'Biology', 'Geography', 'History', 'Commerce', 'Literature-in-English']),
+  Commercial: jambOnly(['Use of English', 'Mathematics', 'Economics', 'Commerce', 'Government', 'Geography', 'Principles of Accounts']),
+  Education: jambOnly(['Use of English', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'Literature-in-English', 'Government', 'Economics', 'Agriculture', 'Christian Religious Studies', 'Islamic Studies']),
 };
 
 export type SecondarySubjectTrack = 'General' | 'Science' | 'Arts & Humanities' | 'Social Science' | 'Commercial' | 'Technical / Vocational';
@@ -70,18 +55,38 @@ export type SecondarySubjectTrack = 'General' | 'Science' | 'Arts & Humanities' 
 /** Track filters are visible and fall back to the maintained general catalogue. */
 export const secondarySubjectTracks: SecondarySubjectTrack[] = ['General', 'Science', 'Arts & Humanities', 'Social Science', 'Commercial', 'Technical / Vocational'];
 
-export const secondarySubjectCatalog: Record<SecondarySubjectTrack, string[]> = {
-  General: [],
-  Science: ['Use of English', 'Mathematics', 'Civic Education', 'Biology', 'Chemistry', 'Physics', 'Agricultural Science', 'Further Mathematics', 'Economics', 'Geography', 'Computer Studies', 'Computer Science', 'Data Processing', 'Health Education', 'Physical Education', 'Technical Drawing', 'Foods and Nutrition', 'Home Economics', 'Home Management', 'Basic Science', 'Basic Technology'],
-  'Arts & Humanities': ['Use of English', 'Mathematics', 'Civic Education', 'Literature in English', 'Government', 'History', 'Geography', 'Christian Religious Studies', 'Islamic Religious Studies', 'French', 'Arabic', 'Igbo', 'Hausa', 'Yoruba', 'Visual Art', 'Fine Art', 'Music', 'General Knowledge in Art', 'Cultural and Creative Arts'],
-  'Social Science': ['Use of English', 'Mathematics', 'Civic Education', 'Economics', 'Government', 'Geography', 'History', 'Biology', 'Commerce', 'Financial Accounting', 'Marketing', 'Computer Studies'],
-  Commercial: ['Use of English', 'Mathematics', 'Civic Education', 'Economics', 'Commerce', 'Financial Accounting', 'Principles of Accounts', 'Marketing', 'Business Studies', 'Bookkeeping', 'Insurance', 'Office Practice', 'Store Management', 'Store Keeping', 'Salesmanship', 'Entrepreneurship', 'Government', 'Data Processing', 'Computer Studies'],
-  'Technical / Vocational': ['Use of English', 'Mathematics', 'Civic Education', 'Technical Drawing', 'Basic Electricity', 'Basic Electronics', 'Electrical Installation and Maintenance', 'Solar Photovoltaic Installation and Maintenance', 'Building Construction', 'Blocklaying and Concrete Work', 'Auto Mechanics', 'Automobile Technology', 'Plumbing and Pipe Fitting', 'Welding and Fabrication', 'Carpentry and Joinery', 'Furniture Making', 'Metal Work', 'Radio, Television and Electrical Work', 'Dyeing and Bleaching', 'Leather Goods Manufacturing', 'Clothing and Textiles', 'Garment Making', 'Fashion Design', 'Cosmetology', 'Catering Craft Practice', 'Animal Husbandry', 'Livestock Farming', 'Fisheries', 'Horticulture and Crop Production', 'Photography', 'Printing Craft Practice', 'Computer Studies', 'Computer Hardware and GSM Repairs', 'Data Processing'],
-};
+function trackCatalogue(examBody: 'WAEC' | 'NECO'): Record<SecondarySubjectTrack, string[]> {
+  const names = (group: 'SCIENCE' | 'ARTS' | 'COMMERCIAL' | 'SOCIAL_SCIENCE' | 'TECHNICAL' | 'VOCATIONAL' | 'GENERAL') =>
+    approvedSubjectsForExam(examBody)
+      .filter((entry) => entry.groups.includes(group))
+      .map((entry) => entry.canonicalName);
+  const general = names('GENERAL');
+  return {
+    General: general,
+    Science: Array.from(new Set([...general, ...names('SCIENCE')])),
+    'Arts & Humanities': Array.from(new Set([...general, ...names('ARTS')])),
+    'Social Science': Array.from(new Set([...general, ...names('SOCIAL_SCIENCE'), ...names('ARTS').filter((name) => ['Government', 'Nigerian History', 'History'].includes(name))])),
+    Commercial: Array.from(new Set([...general, ...names('COMMERCIAL')])),
+    'Technical / Vocational': Array.from(new Set([...general, ...names('VOCATIONAL'), ...names('TECHNICAL')])),
+  };
+}
 
-export const secondarySchoolSubjects = Array.from(
-  new Set(Object.values(secondarySubjectCatalog).flat()),
-);
+/** WAEC catalogue (2026–2027). WAEC and NECO are separate catalogues; never copy one into the other. */
+export const waecSubjectCatalog: Record<SecondarySubjectTrack, string[]> = trackCatalogue('WAEC');
+
+/** NECO catalogue (independent from WAEC). */
+export const necoSubjectCatalog: Record<SecondarySubjectTrack, string[]> = trackCatalogue('NECO');
+
+/**
+ * Legacy shared secondary catalogue, kept for backwards compatibility.
+ * It is the WAEC catalogue; NECO setup must use `necoSubjectCatalog`.
+ */
+export const secondarySubjectCatalog: Record<SecondarySubjectTrack, string[]> = waecSubjectCatalog;
+
+export const waecSchoolSubjects = Array.from(new Set(Object.values(waecSubjectCatalog).flat()));
+export const necoSchoolSubjects = Array.from(new Set(Object.values(necoSubjectCatalog).flat()));
+
+export const secondarySchoolSubjects = waecSchoolSubjects;
 
 export type PostUtmeSchool = {
   id: string;

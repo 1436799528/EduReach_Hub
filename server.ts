@@ -23,6 +23,16 @@ import { isAppRoute } from './src/app/routePaths.generated';
 import { SERVICE_REQUEST_TRANSITIONS } from './src/lib/serviceRequestTransitions';
 import { resolveAppRole, type Capability } from './src/lib/capabilities';
 import { effectiveCbtDeadlineIso } from './src/lib/cbtCountdown';
+import {
+  approvedSubjectsForExam,
+  auditStatus,
+  COURSE_REQUIREMENTS,
+  POST_UTME_INSTITUTION_SUBJECTS,
+  resolveSubject,
+  slugify,
+  SUBJECT_CATALOGUE,
+  type ExamBody,
+} from './src/lib/subjectCatalogue';
 import { mockCombinationError, previewPlan } from './src/lib/cbt-config';
 import { httpStatusForErrorMessage, userFacingError as normalizeUserFacingError } from './lib/errors';
 import { getServerSupabaseClient, supabaseFetch } from './lib/supabase-server';
@@ -5308,19 +5318,51 @@ app.get('/api/cbt/exams/:examId/subjects', async (req, res) => {
       { approved: 0, needsReview: 0, rejected: 0, total: 0 },
     );
 
-    const available = (subjects || []) as Array<{ subject: string; question_count: number }>;
-    // Compulsory-subject rule, stated once here and enforced again in
-    // start_cbt_attempt_configured: Use of English is compulsory for JAMB
-    // (practice and mock). Other bodies carry no EduReach-imposed compulsory
-    // subject. Display names are resolved against this bank's real subjects
-    // so the wizard can pin exactly what the bank calls it.
+    const availableRaw = (subjects || []) as Array<{ subject: string; question_count: number }>;
     const bodyUpper = String(exam.exam_body || '')
       .trim()
       .toUpperCase();
-    const isJamb =
-      !bodyUpper.includes('POST') && (bodyUpper === 'JAMB' || bodyUpper === 'UTME' || bodyUpper.includes('JAMB'));
-    const englishEntry = available.find((row) => normalizeSubjectKey(row.subject) === 'english');
-    const compulsorySubjects = isJamb && englishEntry ? [englishEntry.subject] : [];
+    const examBodyKey: ExamBody | null = bodyUpper.includes('POST')
+      ? 'POST-UTME'
+      : bodyUpper === 'JAMB' || bodyUpper === 'UTME' || bodyUpper.includes('JAMB')
+        ? 'JAMB'
+        : bodyUpper === 'WAEC'
+          ? 'WAEC'
+          : bodyUpper === 'NECO'
+            ? 'NECO'
+            : null;
+
+    // Merge approved catalogue subjects so BANK_EMPTY subjects (0 questions)
+    // remain visible and configurable rather than disappearing.
+    const countsBySlug = new Map<string, { subject: string; question_count: number }>();
+    for (const row of availableRaw) {
+      const resolved = examBodyKey && examBodyKey !== 'POST-UTME' ? resolveSubject(examBodyKey, row.subject) : null;
+      const canonical = resolved && resolved.status !== 'unknown' ? resolved.subject.canonicalName : row.subject;
+      const key = slugify(canonical);
+      const prev = countsBySlug.get(key);
+      countsBySlug.set(key, {
+        subject: canonical,
+        question_count: (prev?.question_count || 0) + Number(row.question_count || 0),
+      });
+    }
+    if (examBodyKey && examBodyKey !== 'POST-UTME') {
+      for (const entry of approvedSubjectsForExam(examBodyKey)) {
+        const key = slugify(entry.canonicalName);
+        if (!countsBySlug.has(key)) {
+          countsBySlug.set(key, { subject: entry.canonicalName, question_count: 0 });
+        }
+      }
+    }
+    const available = Array.from(countsBySlug.values()).sort((a, b) => a.subject.localeCompare(b.subject));
+
+    // Compulsory-subject rule: Use of English is compulsory for JAMB.
+    // WAEC and NECO require English Language and General Mathematics.
+    const isJamb = examBodyKey === 'JAMB';
+    const compulsorySubjects = isJamb
+      ? ['Use of English']
+      : examBodyKey === 'WAEC' || examBodyKey === 'NECO'
+        ? ['English Language', 'General Mathematics']
+        : [];
     res.json({
       exam: {
         id: exam.id,
@@ -5345,7 +5387,8 @@ app.get('/api/cbt/exams/:examId/subjects', async (req, res) => {
       },
       rules: {
         compulsorySubjects,
-        compulsoryMissing: isJamb && !englishEntry,
+        compulsoryMissing:
+          isJamb && !available.some((row) => slugify(row.subject) === 'use-of-english' && row.question_count > 0),
         minSubjects: 1,
         maxSubjects: Number(cbtLimits?.maxSubjects ?? 6),
       },
@@ -5356,6 +5399,115 @@ app.get('/api/cbt/exams/:examId/subjects', async (req, res) => {
       ...errorFacts(error),
     });
     res.status(503).json({ error: 'CBT subjects are temporarily unavailable.' });
+  }
+});
+
+/**
+ * Authoritative examination subject catalogue endpoint.
+ * Simulator, admin upload, and course-selection logic read from here.
+ */
+app.get('/api/cbt/catalogue', (_req, res) => {
+  res.json({
+    bodies: {
+      JAMB: approvedSubjectsForExam('JAMB'),
+      WAEC: approvedSubjectsForExam('WAEC'),
+      NECO: approvedSubjectsForExam('NECO'),
+    },
+    courseRequirements: COURSE_REQUIREMENTS,
+    postUtmeInstitutions: POST_UTME_INSTITUTION_SUBJECTS,
+  });
+});
+
+/**
+ * Admin subject catalogue audit endpoint.
+ * Returns every canonical/deprecated/review entry with live DB question counts
+ * and orphaned question counts so admins can inspect READY vs BANK_EMPTY vs INVALID.
+ */
+app.get('/api/admin/subject-catalogue/audit', requireCapability('cbt.read'), async (_req, res) => {
+  try {
+    const questionCounts = new Map<string, number>();
+    const dbRowsByKey = new Map<string, { id: number; active: boolean }>();
+    const orphanedByBodySubject = new Map<string, { examBody: string; subject: string; count: number }>();
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = getServerSupabase();
+      const { data: catalogRows } = await supabase
+        .from('cbt_subject_catalog')
+        .select('id,exam_body,subject_name,active');
+      for (const row of (catalogRows || []) as Array<{ id: number; exam_body: string; subject_name: string; active: boolean }>) {
+        dbRowsByKey.set(`${row.exam_body}::${slugify(row.subject_name)}`, { id: row.id, active: row.active });
+      }
+
+      const qRows = await fetchAllRows<{
+        subject?: string;
+        exam_id?: string;
+        cbt_exams?: { exam_body?: string } | Array<{ exam_body?: string }> | null;
+      }>((from, to) =>
+        supabase
+          .from('exam_questions')
+          .select('subject,exam_id,cbt_exams(exam_body)')
+          .order('id', { ascending: true })
+          .range(from, to),
+      );
+      for (const q of qRows) {
+        const examRel = Array.isArray(q.cbt_exams) ? q.cbt_exams[0] : q.cbt_exams;
+        const bodyRaw = String(examRel?.exam_body || '').toUpperCase();
+        const body: ExamBody | null = bodyRaw.includes('POST')
+          ? 'POST-UTME'
+          : bodyRaw === 'JAMB'
+            ? 'JAMB'
+            : bodyRaw === 'WAEC'
+              ? 'WAEC'
+              : bodyRaw === 'NECO'
+                ? 'NECO'
+                : null;
+        if (!body || !q.subject) continue;
+        const resolved = body !== 'POST-UTME' ? resolveSubject(body, q.subject) : null;
+        if (resolved && resolved.status !== 'unknown') {
+          const key = `${body}::${resolved.subject.canonicalKey}`;
+          questionCounts.set(key, (questionCounts.get(key) || 0) + 1);
+        } else if (body !== 'POST-UTME') {
+          const orphanKey = `${body}::${q.subject}`;
+          const prev = orphanedByBodySubject.get(orphanKey);
+          orphanedByBodySubject.set(orphanKey, {
+            examBody: body,
+            subject: q.subject,
+            count: (prev?.count || 0) + 1,
+          });
+        }
+      }
+    }
+
+    const entries = SUBJECT_CATALOGUE.map((entry) => {
+      const key = `${entry.examBody}::${entry.canonicalKey}`;
+      const db = dbRowsByKey.get(`${entry.examBody}::${slugify(entry.canonicalName)}`);
+      const count = questionCounts.get(key) || 0;
+      return {
+        examBody: entry.examBody,
+        canonicalKey: entry.canonicalKey,
+        canonicalName: entry.canonicalName,
+        groups: entry.groups,
+        approved: entry.approved,
+        active: entry.active,
+        compulsory: Boolean(entry.compulsory),
+        verificationStatus: entry.verification,
+        aliases: entry.aliases,
+        dbId: db?.id ?? null,
+        dbActive: db?.active ?? null,
+        questionCount: count,
+        status: auditStatus(entry, count),
+        notes: entry.notes || null,
+      };
+    });
+
+    res.json({
+      entries,
+      orphanedQuestions: Array.from(orphanedByBodySubject.values()),
+      postUtmeInstitutions: POST_UTME_INSTITUTION_SUBJECTS,
+    });
+  } catch (error) {
+    log.error('admin.subject_catalogue_audit.failed', { ...errorFacts(error) });
+    res.status(503).json({ error: 'Unable to load subject catalogue audit.' });
   }
 });
 
