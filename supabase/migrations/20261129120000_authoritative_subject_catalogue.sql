@@ -107,13 +107,14 @@ where exam_body = 'JAMB'
     'yoruba', 'computer-studies', 'physical-and-health-education'
   );
 
--- 2. Mark official 25 JAMB subjects as approved + active + verified
+-- 2. Mark official 25 JAMB subjects as approved + active + verified (skip already-consolidated rows)
 update public.cbt_subject_catalog
 set active = true,
     approved = true,
     verification_status = 'verified',
     compulsory = (public.cbt_subject_slug(subject_name) = 'use-of-english')
 where exam_body = 'JAMB'
+  and active = true
   and public.cbt_subject_slug(subject_name) in (
     'agriculture', 'arabic', 'art', 'biology', 'chemistry',
     'christian-religious-studies', 'commerce', 'economics', 'french',
