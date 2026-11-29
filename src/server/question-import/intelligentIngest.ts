@@ -156,8 +156,12 @@ export function segmentQuestionsWithContext(text: string): SegmentedQuestion[] {
     }
 
     if (inPassage) {
-      sharedPassage = `${sharedPassage}\n${line}`;
-      continue;
+      if (/^(\d{1,3})\s*[.)]\s+(.+)$/.test(line) || /^SECTION\s+[A-Z0-9]+/i.test(line)) {
+        inPassage = false;
+      } else {
+        sharedPassage = `${sharedPassage}\n${line}`;
+        continue;
+      }
     }
 
     const qMatch = /^(\d{1,3})\s*[.)]\s+(.+)$/.exec(line);
