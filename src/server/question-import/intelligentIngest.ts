@@ -200,7 +200,7 @@ export function segmentQuestionsWithContext(text: string): SegmentedQuestion[] {
       continue;
     }
 
-    const ansMatch = /^(?:ANS(?:WER)?|KEY)\s*[:\-]\s*([A-E])\b(.*)$/i.exec(line);
+    const ansMatch = /^(?:ANS(?:WER)?|KEY)\s*[:-]\s*([A-E])\b(.*)$/i.exec(line);
     if (ansMatch && current) {
       current.correctOption = ansMatch[1].toUpperCase();
       current.explanation = ansMatch[2]?.trim() || current.explanation;
@@ -266,4 +266,63 @@ export function verifyAnswerAgainstKey(
   }
 
   return item;
+}
+
+/**
+ * Server-side AI answer proposal generator (never exposed to browser).
+ * Uses OPENAI_API_KEY when configured. AI-generated answers are ALWAYS marked
+ * AI_GENERATED + needs_review and never HUMAN_VERIFIED.
+ */
+export async function generateAiAnswerProposal(
+  item: SegmentedQuestion,
+  examBody: string,
+  subject: string,
+): Promise<SegmentedQuestion> {
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey) {
+    return item;
+  }
+  const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+  try {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are an academic exam verifier. Return JSON: {"correctOption":"A|B|C|D|E|null","explanation":"step-by-step worked solution with units/rounding"}. Never invent missing data.',
+          },
+          {
+            role: 'user',
+            content: `Exam: ${examBody}\nSubject: ${subject}\nInstruction: ${item.questionInstruction || item.sectionInstruction || item.paperInstruction || 'None'}\nQuestion: ${item.questionText}\nOptions: ${JSON.stringify(item.options)}`,
+          },
+        ],
+      }),
+    });
+    if (!response.ok) return item;
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const raw = data.choices?.[0]?.message?.content;
+    if (!raw) return item;
+    const parsed = JSON.parse(raw) as { correctOption?: string | null; explanation?: string };
+    return {
+      ...item,
+      correctOption: parsed.correctOption ? parsed.correctOption.toUpperCase() : item.correctOption,
+      explanation: parsed.explanation || item.explanation,
+      answerProvenance: 'AI_GENERATED',
+      answerVerificationStatus: 'needs_review',
+      verificationNotes: `AI-proposed (${model}); requires administrator verification before simulator publication.`,
+    };
+  } catch {
+    return item;
+  }
 }
