@@ -12,6 +12,7 @@ import { applyMigrations } from '../scripts/replay';
 // the start RPC read it.
 
 const STUDENT = '55555555-5555-5555-5555-555555555555';
+const REVIEWER = '55555555-5555-4555-8555-555555555556';
 const JAMB_FULL = 'aaaaaaaa-0000-0000-0000-000000000001';
 const JAMB_SHORT = 'aaaaaaaa-0000-0000-0000-000000000002';
 const JAMB_REJECTED = 'aaaaaaaa-0000-0000-0000-000000000003';
@@ -19,12 +20,12 @@ const WAEC = 'bbbbbbbb-0000-0000-0000-000000000001';
 
 let db: PGlite;
 
-function insertQuestions(examId: string, subject: string, count: number, offset: number, reviewStatus = 'needs_review'): string {
+function insertQuestions(examId: string, subject: string, count: number, offset: number, reviewStatus = 'approved'): string {
   const values = Array.from({ length: count }, (_, index) => {
     const position = offset + index;
-    return `('${examId}'::uuid,'${subject}','${subject} question ${position}','Option A','Option B','Option C','Option D','A',1,${position},'${reviewStatus}')`;
+    return `('${examId}'::uuid,'${subject}','${subject} question ${position}','Option A','Option B','Option C','Option D','A',1,${position},'${reviewStatus}','approved_for_publication','${REVIEWER}'::uuid,now(),'verified','${REVIEWER}'::uuid,now())`;
   }).join(',');
-  return `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status) values ${values};`;
+  return `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status,question_verification_status,question_verified_by,question_verified_at,answer_verification_status,answer_verified_by,answer_verified_at) values ${values};`;
 }
 
 async function startMock(examId: string, subjects: string[], requested = 40) {
@@ -102,6 +103,20 @@ test('a bank that cannot fill the paper is refused with the shortfall named', as
     /cannot fill the 180-question mock paper.*Use of English needs 60 questions but this bank has 5/s,
     'the message says which subject is short and by how much',
   );
+});
+
+test('questions without separate human wording and answer verification are excluded', async () => {
+  await db.exec(`insert into public.exam_questions
+    (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status,question_verification_status,answer_verification_status)
+    values ('${WAEC}','Biology','Unverified question','A','B','C','D','A',1,999,'needs_review','ocr_extracted','needs_review');`);
+  const { rows } = await db.query<{ ids: string[] }>(
+    `select public.plan_cbt_paper($1,array['Biology'],100) as ids`, [WAEC],
+  );
+  assert.equal(rows[0].ids.length, 12);
+  const { rows: count } = await db.query<{ question_count: number }>(
+    `select question_count from public.cbt_subject_availability($1) where subject='Biology'`, [WAEC],
+  );
+  assert.equal(count[0].question_count, 12);
 });
 
 test('rejected questions are not served, planned or counted', async () => {

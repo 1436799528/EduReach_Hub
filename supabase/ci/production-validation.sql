@@ -268,7 +268,19 @@ with repo_migrations(version, name, filename, kind) as (
     ('20261122121000', 'seed_verified_scholarships', '20261122121000_seed_verified_scholarships.sql', 'unique'),
     ('20261123120000', 'homepage_engagement', '20261123120000_homepage_engagement.sql', 'unique'),
     ('20261123150000', 'security_boundary_hardening', '20261123150000_security_boundary_hardening.sql', 'unique'),
-    ('20261124120000', 'cbt_deadline_backfill', '20261124120000_cbt_deadline_backfill.sql', 'unique')
+    ('20261124120000', 'cbt_deadline_backfill', '20261124120000_cbt_deadline_backfill.sql', 'unique'),
+    ('20261129120000', 'authoritative_subject_catalogue', '20261129120000_authoritative_subject_catalogue.sql', 'unique'),
+    ('20261129140000', 'intelligent_ingestion_and_provenance', '20261129140000_intelligent_ingestion_and_provenance.sql', 'unique'),
+    ('20261208120000', 'question_import_ocr_provenance', '20261208120000_question_import_ocr_provenance.sql', 'unique'),
+    ('20261208130000', 'question_import_human_review', '20261208130000_question_import_human_review.sql', 'unique'),
+    ('20261208140000', 'cbt_verified_question_serving', '20261208140000_cbt_verified_question_serving.sql', 'unique'),
+    ('20261208150000', 'question_verification_evidence', '20261208150000_question_verification_evidence.sql', 'unique'),
+    ('20261208160000', 'cbt_v2_start_gateway', '20261208160000_cbt_v2_start_gateway.sql', 'unique'),
+    ('20261208170000', 'question_import_authoritative_key_gate', '20261208170000_question_import_authoritative_key_gate.sql', 'unique'),
+    ('20261208180000', 'cbt_legacy_eligibility_fence', '20261208180000_cbt_legacy_eligibility_fence.sql', 'unique'),
+    ('20261208190000', 'cbt_question_hold_quarantine', '20261208190000_cbt_question_hold_quarantine.sql', 'unique'),
+    ('20261208193000', 'cbt_review_marks_calculator_snapshots', '20261208193000_cbt_review_marks_calculator_snapshots.sql', 'unique'),
+    ('20261208194000', 'ai_question_solver_and_completed_review', '20261208194000_ai_question_solver_and_completed_review.sql', 'unique')
 -- END GENERATED MIGRATION CHECKLIST
 ),
 normalized as (
@@ -396,6 +408,18 @@ with expected(version, migration) as (
     ,('20261123120000', '20261123120000_homepage_engagement.sql')
     ,('20261123150000', '20261123150000_security_boundary_hardening.sql')
     ,('20261124120000', '20261124120000_cbt_deadline_backfill.sql')
+    ,('20261129120000', '20261129120000_authoritative_subject_catalogue.sql')
+    ,('20261129140000', '20261129140000_intelligent_ingestion_and_provenance.sql')
+    ,('20261208120000', '20261208120000_question_import_ocr_provenance.sql')
+    ,('20261208130000', '20261208130000_question_import_human_review.sql')
+    ,('20261208140000', '20261208140000_cbt_verified_question_serving.sql')
+    ,('20261208150000', '20261208150000_question_verification_evidence.sql')
+    ,('20261208160000', '20261208160000_cbt_v2_start_gateway.sql')
+    ,('20261208170000', '20261208170000_question_import_authoritative_key_gate.sql')
+    ,('20261208180000', '20261208180000_cbt_legacy_eligibility_fence.sql')
+    ,('20261208190000', '20261208190000_cbt_question_hold_quarantine.sql')
+    ,('20261208193000', '20261208193000_cbt_review_marks_calculator_snapshots.sql')
+    ,('20261208194000', '20261208194000_ai_question_solver_and_completed_review.sql')
 ), missing_versions as (
   select 'migration ' || e.version as object, e.migration
   from expected e
@@ -901,6 +925,34 @@ with expected(version, migration) as (
   select 'public.opportunities.is_featured', '20261003190000_opportunity_discovery_engine.sql'
   where not exists (select 1 from information_schema.columns
                     where table_schema = 'public' and table_name = 'opportunities' and column_name = 'is_featured')
+  union all
+  select 'public.get_cbt_result_review(uuid) owner-scoped verified-answer gate',
+         '20261208194000_ai_question_solver_and_completed_review.sql'
+  where not exists (select 1 from pg_proc p
+                    where p.oid=to_regprocedure('public.get_cbt_result_review(uuid)')
+                      and p.prosecdef and p.proconfig @> array['search_path=""']
+                      and has_function_privilege('authenticated',p.oid,'EXECUTE')
+                      and not has_function_privilege('anon',p.oid,'EXECUTE')
+                      and not has_function_privilege('service_role',p.oid,'EXECUTE'))
+  union all
+  select 'public.admin_review_ai_question_solution(...) service-only reviewer gate',
+         '20261208194000_ai_question_solver_and_completed_review.sql'
+  where not exists (select 1 from pg_proc p
+                    where p.oid=to_regprocedure('public.admin_review_ai_question_solution(uuid,uuid,text,text,text,text)')
+                      and p.prosecdef and p.proconfig @> array['search_path=""']
+                      and has_function_privilege('service_role',p.oid,'EXECUTE')
+                      and not has_function_privilege('authenticated',p.oid,'EXECUTE')
+                      and not has_function_privilege('anon',p.oid,'EXECUTE'))
+  union all
+  select 'public.question_verification_events.question_id append-only ledger extension',
+         '20261208194000_ai_question_solver_and_completed_review.sql'
+  where not exists (select 1 from information_schema.columns
+                    where table_schema='public' and table_name='question_verification_events'
+                      and column_name='question_id' and is_nullable='YES')
+     or not exists (select 1 from pg_trigger t
+                    where t.tgrelid=to_regclass('public.question_verification_events')
+                      and t.tgname='question_verification_events_immutable' and not t.tgisinternal
+                      and t.tgenabled in ('O','A'))
 ), missing as (
   select object, migration from missing_versions
   union all
@@ -910,7 +962,7 @@ select
   case when count(*) = 0 then 'pass' else 'fail' end as result,
   'every migration in the 2026-10-02/03 release and its key objects are present' as check_name,
   coalesce(string_agg(object || ' — apply ' || migration, '; '),
-           'all 23 release migrations and checked objects are present') as detail
+           'all release migrations and checked objects are present') as detail
 from missing;
 
 -- 10. Data quality, from the database's own report -----------------------------

@@ -52,9 +52,11 @@ export interface QualityOptions {
   minRelevanceScore?: number;
   /** Oldest acceptable source publication date, in days. */
   maxAgeDays?: number;
+  /** Evaluation clock, injected by scheduled ingestion/tests for determinism. */
+  now?: Date;
 }
 
-const DEFAULTS: Required<QualityOptions> = {
+const DEFAULTS: Required<Omit<QualityOptions, 'now'>> = {
   minTitleLength: 25,
   maxTitleLength: 160,
   minExcerptLength: 60,
@@ -200,7 +202,7 @@ export function runQualityGate(input: QualityInput, options: QualityOptions = {}
   if (!publishedAt || !Number.isFinite(publishedAt.getTime())) {
     warn('missing_date', 'No source publication date was found.');
   } else {
-    const ageDays = (Date.now() - publishedAt.getTime()) / 86_400_000;
+    const ageDays = ((options.now ?? new Date()).getTime() - publishedAt.getTime()) / 86_400_000;
     if (ageDays > settings.maxAgeDays) {
       error('stale_item', `Item was published ${Math.round(ageDays)} days ago.`);
     } else if (ageDays > settings.maxAgeDays / 2) {

@@ -10,12 +10,12 @@ const question = '33333333-3333-4333-8333-333333333333';
 
 type Write = { expectedRevision: number; operationKey: string; questionId: string; selected: number | null; sessionId: string; sessionGeneration: number };
 async function setup(context: BrowserContext) {
-  let revision = 0, answers: Record<string, number> = {}, active: { id: string; generation: number } | null = null, status = 'in_progress';
+  let revision = 0, answers: Record<string, number> = {}, reviewMarks: Record<string, true> = {}, active: { id: string; generation: number } | null = null, status = 'in_progress';
   const sessions = new Map<string, { id: string; generation: number }>();
   const ledger = new Map<string, { body: Write; acceptedRevision: number; outcome: 'accepted' | 'conflict' }>();
-  const writes: Write[] = [], sessionsSent: unknown[] = [], finalizes: { expectedRevision: number; operationKey: string; sessionId: string; sessionGeneration: number }[] = [], legacy: string[] = [];
+  const writes: Write[] = [], reviewWrites: unknown[] = [], sessionsSent: unknown[] = [], finalizes: { expectedRevision: number; operationKey: string; sessionId: string; sessionGeneration: number }[] = [], legacy: string[] = [];
   let failWrites = false, loseFirstResponse = false, loseSession = false, advanceOnSession = false, staleNextState = false, held: (() => void) | null = null, holdWrite = false, rejected = 0;
-  const state = () => ({ protocol: 2 as const, revision, answers: { ...answers }, status, questionIds: [question] });
+  const state = () => ({ protocol: 2 as const, revision, answers: { ...answers }, reviewMarks: { ...reviewMarks }, status, questionIds: [question] });
   const attach = async (context: BrowserContext) => {
     await context.addInitScript(id => {
       localStorage.setItem('sb-edureach-unconfigured-auth-token', JSON.stringify({ access_token: 'synthetic-test-token', refresh_token: 'synthetic-refresh', expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, token_type: 'bearer', user: { id, aud: 'authenticated', email: 'student@example.test', app_metadata: {}, user_metadata: {} } }));
@@ -25,8 +25,9 @@ async function setup(context: BrowserContext) {
     await context.route('**/api/cbt/**', async route => {
       const req = route.request(), url = req.url();
       if (url.endsWith('/paper')) return route.fulfill({ json: { protocol: { version: 2, scope: 'local-rehearsal' }, serverTime: new Date().toISOString(),
-        attempt: { id: attempt, examId: 'synthetic', status: 'in_progress', startedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(), mode: 'practice', durationMinutes: 60, programme: null, subjects: ['Test'], plan: [], totalQuestions: 1, questionIndex: 0, savedAnswers: {}, exam: { id: 'synthetic', title: 'Test', examBody: 'test', subject: 'Test' } },
-        questions: [{ position: 1, subject: 'Test', id: question, text: 'Test question', options: ['Alpha', 'Bravo', 'Charlie', 'Delta'] }] } });
+        attempt: { id: attempt, examId: 'synthetic', status: 'in_progress', startedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(), mode: 'practice', durationMinutes: 60, calculatorAllowed: true, programme: null, subjects: ['Test'], plan: [], totalQuestions: 1, questionIndex: 0, savedAnswers: {}, exam: { id: 'synthetic', title: 'Test', examBody: 'test', subject: 'Test' } },
+        questions: [{ position: 1, subject: 'Test', id: question, text: 'Test question', sharedPassage: 'A long shared passage for responsive reading. '.repeat(80), figures: [{ url: `/api/cbt/attempts/${attempt}/questions/${question}/figures/0`, altText: 'A test figure showing a responsive chart.', caption: 'Synthetic chart' }], options: ['Alpha', 'Bravo', 'Charlie', 'Delta'] }] } });
+      if (url.endsWith('/figures/0')) return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/4p8AAAAASUVORK5CYII=', 'base64') });
       if (url.endsWith('/state')) {
         if (staleNextState) { staleNextState = false; return route.fulfill({ json: { ...state(), revision: 0, answers: {} } }); }
         return route.fulfill({ json: state() });
@@ -42,6 +43,14 @@ async function setup(context: BrowserContext) {
         if (advanceOnSession) { answers = { '1': 1 }; revision++; staleNextState = true; advanceOnSession = false; }
         if (loseSession) { loseSession = false; return route.fulfill({ status: 503, json: { error: 'response lost' } }); }
         return route.fulfill({ json: { ...state(), outcome, sessionId: next.id, generation: next.generation } });
+      }
+      if (url.endsWith('/review')) {
+        const body = req.postDataJSON() as { expectedRevision: number; operationKey: string; questionId: string; marked: boolean; sessionId: string; sessionGeneration: number };
+        reviewWrites.push(body);
+        if (body.sessionId !== active?.id || body.sessionGeneration !== active?.generation) return route.fulfill({ status: 409, json: { protocol: 2, outcome: 'closed', revision, status, reviewMarks } });
+        if (body.expectedRevision !== revision) return route.fulfill({ status: 409, json: { protocol: 2, outcome: 'conflict', revision, status, reviewMarks } });
+        if (body.marked) reviewMarks['1'] = true; else delete reviewMarks['1'];
+        return route.fulfill({ json: { protocol: 2, outcome: 'accepted', revision, status, reviewMarks: { ...reviewMarks } } });
       }
       if (url.endsWith('/answer')) {
         const body = req.postDataJSON() as Write; writes.push(body);
@@ -74,7 +83,7 @@ async function setup(context: BrowserContext) {
     });
   };
   await attach(context);
-  return { attach, writes, sessionsSent, finalizes, legacy, getState: state, getRejected: () => rejected, changeServer: (value: number) => { answers = { '1': value }; revision++; }, fail: (value: boolean) => { failWrites = value; }, lose: () => { loseFirstResponse = true; }, loseSession: () => { loseSession = true; }, regressAfterSession: () => { advanceOnSession = true; }, hold: () => { holdWrite = true; }, release: () => { if (!held) throw new Error('No held request'); held(); }, hasHeld: () => Boolean(held) };
+  return { attach, writes, reviewWrites, sessionsSent, finalizes, legacy, getState: state, getRejected: () => rejected, changeServer: (value: number) => { answers = { '1': value }; revision++; }, fail: (value: boolean) => { failWrites = value; }, lose: () => { loseFirstResponse = true; }, loseSession: () => { loseSession = true; }, regressAfterSession: () => { advanceOnSession = true; }, hold: () => { holdWrite = true; }, release: () => { if (!held) throw new Error('No held request'); held(); }, hasHeld: () => Boolean(held) };
 }
 async function open(page: Page) { await page.goto(`/cbt/session/${attempt}`); await expect(page.getByRole('heading', { name: 'Test question' })).toBeVisible(); }
 async function active(page: Page) { await expect(page.getByText('Writing session confirmed by the server.')).toBeVisible(); }
@@ -267,4 +276,33 @@ test('v2 submission goes through the leased finalization gateway once', async ({
   expect(server.finalizes).toHaveLength(1);
   expect(server.finalizes[0]).toMatchObject({ expectedRevision: 1, sessionGeneration: 1 });
   expect(server.legacy).toEqual([]);
+});
+
+test('review markers survive refresh through the leased V2 review operation', async ({ context, page }) => {
+  const server = await setup(context); await open(page); await active(page);
+  const flag = page.getByRole('button', { name: 'Mark for review' });
+  await flag.click();
+  await expect(page.getByRole('button', { name: 'Marked for review', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => server.reviewWrites.length).toBe(1);
+  await page.reload(); await active(page);
+  await expect(page.getByRole('button', { name: 'Marked for review', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(server.getState().reviewMarks).toEqual({ '1': true });
+  expect(server.legacy).toEqual([]);
+});
+
+test('passage, authenticated figure delivery, calculator permission and workspace fit desktop/tablet/mobile', async ({ context, page }) => {
+  await setup(context); await open(page); await active(page);
+  await expect(page.getByRole('region', { name: 'Shared reading passage' })).toBeVisible();
+  await expect(page.getByRole('figure')).toBeVisible();
+  await expect(page.getByText('Synthetic chart')).toBeVisible();
+  await page.getByRole('button', { name: 'Open permitted calculator' }).click();
+  await expect(page.getByRole('dialog', { name: 'Scientific calculator' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close calculator' }).click();
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const metrics = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth, paper: document.querySelector('.er-exam-paper')?.getBoundingClientRect().width, figure: document.querySelector('.er-exam-figure img')?.getBoundingClientRect().width }));
+    expect(metrics.document).toBeLessThanOrEqual(metrics.viewport + 1);
+    expect(metrics.paper).toBeGreaterThan(0);
+    expect(metrics.figure).toBeGreaterThan(0);
+  }
 });

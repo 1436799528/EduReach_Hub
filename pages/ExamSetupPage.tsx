@@ -106,6 +106,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [instructionConfig, setInstructionConfig] = useState<Parameters<typeof startConfiguredCbt>[0] | null>(null);
 
   // UI-2: the screen only claims to be loading while something is genuinely in
   // flight, and it stops claiming it when the request settles or fails.
@@ -222,6 +223,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
   // Post-UTME school selector does this) must not carry subjects across: the new
   // bank may not hold them, and the wizard would then argue with itself.
   const selectionBank = useRef<string | null>(null);
+  const startRequestInFlight = useRef(false);
   useEffect(() => {
     if (!bank) return;
     const bankId = bank?.exam.id || '';
@@ -452,8 +454,8 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
       durationMinutes: mode === 'practice' ? effectiveDuration : mockDurationMinutes(bank?.exam.defaultDurationMinutes, examBody),
     };
 
-    // The same subject cap the picker applies, so the client-side validation
-    // cannot disagree with the server's JAMB rule (four, not the generic six).
+    // The same subject cap the picker applies, so client validation cannot
+    // disagree with the server's exam-body rules.
     const localError = validateSession(
       config,
       availability,
@@ -469,22 +471,31 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
       return;
     }
 
+    // This is a local screen transition only. Do not call the server start RPC
+    // or create the timed attempt until the candidate confirms the instructions.
+    setFormError('');
+    setInstructionConfig({
+      examId: targetExam.id,
+      mode,
+      subjects,
+      questionCount: config.questionCount,
+      durationMinutes: mode === 'practice' ? config.durationMinutes : null,
+      programme: exam === 'post-utme' ? selectedPostUtmeInstitution?.name ?? null : null,
+    });
+  }
+
+  async function confirmStartSession() {
+    if (!instructionConfig || startRequestInFlight.current) return;
+    // The ref closes the same-tick double-dispatch window before React can
+    // render the disabled button; one confirmation can issue only one start.
+    startRequestInFlight.current = true;
     setSubmitting(true);
     setFormError('');
     try {
-      const started = await startConfiguredCbt({
-        examId: targetExam.id,
-        mode,
-        subjects,
-        questionCount: config.questionCount,
-        durationMinutes: mode === 'practice' ? config.durationMinutes : null,
-        programme: exam === 'post-utme' ? selectedPostUtmeInstitution?.name ?? null : null,
-      });
-      trackEvent('cbt_start', { metadata: { examId: targetExam.id, examTitle: targetExam.title, mode } });
-      // The hall can render from the paper the server just embedded — no
-      // fresh network wait — and revalidates in the background. Only a
-      // legacy-protocol paper is stashed; v2 sessions negotiate their own
-      // flow. Answers already in the recovery journal are never clobbered.
+      const started = await startConfiguredCbt(instructionConfig);
+      trackEvent('cbt_start', { metadata: { examId: instructionConfig.examId, examTitle: targetExam?.title || '', sessionMode: instructionConfig.mode } });
+      // The server creates the attempt and authoritative deadline only now,
+      // after explicit confirmation. Keep legacy recovery initialization intact.
       if (started.paper?.protocol?.version === 1 && user?.id) {
         const accountId = user.id;
         const attemptId = started.id;
@@ -509,6 +520,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
     } catch (error) {
       setFormError(userFacingError(error, 'This session could not be started. Please try again.'));
     } finally {
+      startRequestInFlight.current = false;
       setSubmitting(false);
     }
   }
@@ -537,11 +549,16 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
           <section className="er-setup-hero">
             <div className="er-setup-hero-mark"><img src={copy.logo} alt={`${exam.toUpperCase()} logo`} width={48} height={48} decoding="async" /></div>
             <div>
-              <span className="hub-eyebrow">{copy.eyebrow}</span>
-              <h1>{copy.title}</h1>
-              <p>{copy.intro}</p>
-              <span className="er-setup-duration"><Clock3 size={14} /> {defaultMinutes ? `${targetExam?.title || 'This bank'} · standard time ${defaultMinutes} minutes` : copy.duration}</span>
-              <p className="er-setup-note er-setup-note--hero"><ShieldCheck size={15} /> Practice environment. Check the official instructions for your exam year.</p>
+              <span className="hub-eyebrow">{instructionConfig ? 'Ready to begin' : copy.eyebrow}</span>
+              <h1>{instructionConfig ? 'Before you begin' : copy.title}</h1>
+              <p>{instructionConfig
+                ? `Review the details for ${targetExam?.title || 'this examination'}. Your attempt and server-authoritative countdown begin only after you confirm below.`
+                : copy.intro}</p>
+              {!instructionConfig && <>
+                <span className="er-setup-duration"><Clock3 size={14} /> {defaultMinutes ? `${targetExam?.title || 'This bank'} · standard time ${defaultMinutes} minutes` : copy.duration}</span>
+                {bank && <span className="er-setup-duration">Calculator {bank.exam.calculatorAllowed ? 'permitted' : 'not permitted'} by this bank’s server settings; confirmed again when the attempt starts.</span>}
+                <p className="er-setup-note er-setup-note--hero"><ShieldCheck size={15} /> Practice environment. Check the official instructions for your exam year.</p>
+              </>}
             </div>
           </section>
 
@@ -616,7 +633,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
             />
           )}
 
-          {targetExam && bank && exam === 'waec' && (
+          {targetExam && bank && exam === 'waec' && !instructionConfig && (
             <InlineNotice tone="warning" title="WAEC practice format: objective questions only">
               Objective (multiple-choice) questions only. Real WASSCE papers also include written, practical and oral sections, so this is not a full WASSCE simulation.
               {bank.exam.officialGuidanceUrl ? <> Official guidance: <a href={bank.exam.officialGuidanceUrl} target="_blank" rel="noreferrer">view source</a>.</> : null}
@@ -624,7 +641,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
             </InlineNotice>
           )}
 
-          {targetExam && bank && exam !== 'waec' && bank.exam.formatStatus !== 'verified' && (
+          {targetExam && bank && exam !== 'waec' && !instructionConfig && bank.exam.formatStatus !== 'verified' && (
             <InlineNotice tone="warning" title="Exam format has not been verified for this bank">
               This bank is available for practice, but its paper structure has not been fully verified against official guidance. Treat the questions as practice material, not certified official past questions.
               {bank.exam.officialGuidanceUrl ? <> Official guidance: <a href={bank.exam.officialGuidanceUrl} target="_blank" rel="noreferrer">view source</a>.</> : null}
@@ -655,6 +672,43 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
           )}
 
           {targetExam && bank && (
+            instructionConfig ? (
+              <section className="er-setup-panel er-cbt-instructions" aria-labelledby="cbt-instructions-title">
+                <div className="er-setup-section-heading">
+                  <div>
+                    <span className="hub-eyebrow">Before you begin</span>
+                    <h2 id="cbt-instructions-title">Examination instructions</h2>
+                  </div>
+                  <ShieldCheck size={22} aria-hidden="true" />
+                </div>
+                <p className="er-cbt-instructions-intro">Review the paper details and instructions. Opening this screen has not started your examination or countdown.</p>
+                <dl className="er-cbt-instruction-details">
+                  <div><dt>Examination</dt><dd>{targetExam.title}</dd></div>
+                  <div><dt>Session</dt><dd>{instructionConfig.mode === 'mock' ? 'Mock examination' : 'Practice'}</dd></div>
+                  <div><dt>Subjects</dt><dd>{instructionConfig.subjects.join(', ')}</dd></div>
+                  <div><dt>Questions</dt><dd>{instructionConfig.questionCount}</dd></div>
+                  <div><dt>Duration</dt><dd>{instructionConfig.durationMinutes ? `${instructionConfig.durationMinutes} minutes` : 'The bank’s configured duration will be confirmed by the server'}</dd></div>
+                  <div><dt>Calculator</dt><dd>{bank.exam.calculatorAllowed ? 'Permitted by this bank’s setting; verified again by the server when the attempt starts' : 'Unavailable for this bank'}</dd></div>
+                </dl>
+                <h3 className="er-cbt-instructions-subheading">Important instructions</h3>
+                <ul className="er-cbt-instruction-list">
+                  <li>The server starts the official timer only after you confirm and the attempt is created. The timer cannot be extended from this screen.</li>
+                  <li>Choose one answer per question. Watch the saved/not-yet-saved status and keep the examination page open if your connection is interrupted.</li>
+                  <li>Use the question navigator and subject tabs to review your paper. Refresh recovery can restore saved answers; check the status shown after reconnecting.</li>
+                  <li>Final submission ends the attempt. Review unanswered questions and any review markers before confirming submission.</li>
+                  <li>Calculator access follows the bank’s server-controlled permission; do not use an external calculator if this paper does not permit one.</li>
+                </ul>
+                <h3 className="er-cbt-instructions-subheading">EduReach keyboard controls</h3>
+                <p className="er-cbt-shortcut-guidance">If keyboard shortcuts are enabled in the examination, A–D select an answer, N/P move to the next or previous question, R toggles a review marker, S opens submission confirmation, and Y opens the calculator only when permitted. These are EduReach interface controls, not verified official examination mappings. Shortcuts pause in fields, dialogs, and interactive controls.</p>
+                {formError && <p className="hub-form-error" role="alert">{formError}</p>}
+                <div className="er-cbt-instruction-actions">
+                  <button type="button" className="hub-outline-btn" onClick={() => { setInstructionConfig(null); setFormError(''); }} disabled={submitting}>Back to setup</button>
+                  <button type="button" className="hub-primary-btn" onClick={() => void confirmStartSession()} disabled={submitting}>
+                    {submitting ? <><WaveLoader variant="inline" decorative /> Starting…</> : 'I have read the instructions — start examination'}
+                  </button>
+                </div>
+              </section>
+            ) : (
             <>
               {/* Mode choice: the student decides what kind of session this is. */}
               <section className="er-setup-panel" aria-labelledby="mode-title">
@@ -911,6 +965,7 @@ export default function ExamSetupPage({ exam }: { exam: ExamSetupKey }) {
                 </div>
               </section>
             </>
+            )
           )}
 
         </div>

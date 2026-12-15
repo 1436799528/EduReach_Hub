@@ -101,15 +101,17 @@ test('strings are capped, numbers are bounded, junk is dropped', () => {
   assert.equal(capped.ok, true);
   if (capped.ok === true) assert.equal((capped.value.slug as string).length, 160);
 
-  const numeric = validateAnalyticsMetadata('cbt_start', { examId: 'e1', examTitle: 'x', query_length: 5 });
+  const numeric = validateAnalyticsMetadata('cbt_start', { examId: 'e1', examTitle: 'x', sessionMode: 'practice', query_length: 5 });
   assert.equal(numeric.ok, true);
   if (numeric.ok === true) assert.ok(!('query_length' in numeric.value), 'a key from another event leaked in');
+  const missingMode = validateAnalyticsMetadata('cbt_start', { examId: 'e1' });
+  assert.equal(missingMode.ok, false, 'attempt starts must declare their practice/mock mode');
 
   const junk = validateAnalyticsMetadata('search', { query_length: 'fourteen', result_count: Number.NaN });
   assert.equal(junk.ok, true);
   if (junk.ok === true) assert.deepEqual(junk.value, {});
 
-  const nested = validateAnalyticsMetadata('cbt_start', { examId: 'e1', payload: { inner: true } });
+  const nested = validateAnalyticsMetadata('cbt_start', { examId: 'e1', sessionMode: 'practice', payload: { inner: true } });
   assert.equal(nested.ok, true);
   if (nested.ok === true) assert.deepEqual(nested.dropped, ['payload']);
 });
@@ -126,7 +128,7 @@ test('an oversized payload is refused rather than truncated silently', () => {
   );
   // Only declared keys are kept, so the declared ones are the only way to be
   // oversized: assert the cap itself is what bounds the payload.
-  const bounded = validateAnalyticsMetadata('cbt_start', { examId: 'e1', examTitle: 'b'.repeat(2000), ...huge });
+  const bounded = validateAnalyticsMetadata('cbt_start', { examId: 'e1', examTitle: 'b'.repeat(2000), sessionMode: 'practice', ...huge });
   assert.equal(bounded.ok, true);
   if (bounded.ok === true) {
     assert.ok(JSON.stringify(bounded.value).length <= METADATA_MAX_BYTES, 'the payload exceeded its byte cap');

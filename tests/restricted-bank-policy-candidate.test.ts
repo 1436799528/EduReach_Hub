@@ -47,6 +47,12 @@ before(async () => {
     insert into public.exam_questions(exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position)
       select e.id,'Mathematics','Synthetic '||n,'A','B','C','D','A',1,n
       from public.cbt_exams e cross join generate_series(1,5) n where e.id in ('${unclassified}','${publicBank}','${restricted}');
+    -- Synthetic fixtures represent previously human-approved and separately
+    -- answer-verified questions; the migration does not infer this for real rows.
+    update public.exam_questions set
+      review_status='approved', question_verification_status='approved_for_publication',
+      question_verified_by='${admin}', question_verified_at=now(),
+      answer_verification_status='verified', answer_verified_by='${admin}', answer_verified_at=now();
   `);
   // Provenance is applied last, like a reviewed change against a live database:
   // it never backfills or reclassifies the rows that already exist.
@@ -174,7 +180,7 @@ test('candidate reader and start guards allow public and assigned users while de
   assert.equal((await db.query('select * from public.get_cbt_questions_for_subjects($1,array[$2])', [restricted, 'Mathematics'])).rows.length, 0);
   assert.equal((await db.query('select * from public.get_cbt_questions($1)', [publicBank])).rows.length, 5);
   await assert.rejects(db.query("select * from public.start_cbt_attempt_configured($1,array['Mathematics'],5,null,'practice',null)", [restricted]), /not available/i);
-  await assert.rejects(db.query('select * from public.start_cbt_attempt($1)', [unclassified]), /not available/i);
+  await assert.rejects(db.query('select * from public.start_cbt_attempt($1)', [unclassified]), /permission denied/i);
   await assert.rejects(db.query('select * from public.cbt_unchecked_questions_candidate($1)', [restricted]), /permission denied/i);
   await assert.rejects(db.query("select public.plan_cbt_paper($1,array['Mathematics'],5,'{}')", [restricted]), /permission denied/i);
   const v2 = await db.query<{enabled:boolean}>("select has_function_privilege('authenticated','public.cbt_start_attempt_v2(uuid,text[],integer,integer,text,text)','execute') as enabled");
@@ -198,10 +204,10 @@ test('classified public practice retains its score, corrections and owner-scoped
   assert.equal(submitted.breakdown[0].correct,0);
   assert.equal((await db.query('select score from public.cbt_attempts where id=$1',[attempt])).rows.length,1);
   assert.equal((await db.query('select * from public.get_cbt_result($1)',[attempt])).rows.length,5);
-  const oldAttempt = (await db.query<{attempt_id:string}>('select * from public.start_cbt_attempt($1)',[publicBank])).rows[0].attempt_id;
-  const legacy = (await db.query<{score:string|number;breakdown:unknown[]}>('select * from public.submit_cbt_attempt($1,$2,$3::jsonb)', [oldAttempt,publicBank,JSON.stringify({'1':0})])).rows[0];
-  assert.equal(Number(legacy.score),20);
-  assert.equal(legacy.breakdown.length,5);
+  await assert.rejects(db.query('select * from public.start_cbt_attempt($1)', [publicBank]), /permission denied/i,
+    'the obsolete all-bank starter cannot bypass the configured frozen-paper contract');
+  await assert.rejects(db.query('select * from public.submit_cbt_attempt($1,$2,$3::jsonb)', [attempt,publicBank,'{}']), /permission denied/i,
+    'the obsolete scorer cannot substitute a caller-selected exam or all-bank paper');
   await role('authenticated', student);
   assert.equal((await db.query('select score from public.cbt_attempts where id=$1',[attempt])).rows.length,0);
 });
@@ -210,7 +216,7 @@ test('candidate embargo hides scores, keys and direct attempt rows across repeat
   await role('authenticated', student);
   const start = async () => (await db.query<{attempt_id:string}>("select * from public.start_cbt_attempt_configured($1,array['Mathematics'],5,null,'practice',null)", [restricted])).rows[0].attempt_id;
   const firstId = await start();
-  await assert.rejects(db.query("select * from public.submit_cbt_attempt($1,$2,'{}'::jsonb)", [firstId,restricted]), /legacy submission is unavailable/i);
+  await assert.rejects(db.query("select * from public.submit_cbt_attempt($1,$2,'{}'::jsonb)", [firstId,restricted]), /permission denied/i);
   const first = (await db.query<{score:number|null; correct_answers:number|null; breakdown:unknown[]}>(
     'select * from public.submit_cbt_attempt_configured($1,$2::jsonb)', [firstId, JSON.stringify({'1':0,'2':0,'3':0,'4':0,'5':0})])).rows[0];
   assert.deepEqual({score:first.score, correct:first.correct_answers, breakdown:first.breakdown}, {score:null,correct:null,breakdown:[]});
@@ -231,7 +237,7 @@ test('candidate embargo hides scores, keys and direct attempt rows across repeat
   await assert.rejects(db.query('select public.cbt_public_score_average()'), /permission denied/i);
   await db.exec('reset role; set role service_role');
   const avg = await db.query<{value:number|string}>('select public.cbt_public_score_average() as value');
-  assert.equal(Number(avg.rows[0].value),60, 'restricted 100 and 80 do not enter the public average');
+  assert.equal(Number(avg.rows[0].value),100, 'only the one public-bank score enters the public average');
 });
 
 test('release predicate uses an inclusive exact timestamp boundary', async () => {
@@ -249,6 +255,11 @@ test('release predicate uses an inclusive exact timestamp boundary', async () =>
 });
 
 test('policy predicates distinguish unclassified, public, assigned, unassigned and released states', async () => {
+  // Isolate this assertion from earlier embargo fixtures while preserving the
+  // frozen-paper delete restriction through the dedicated executor role.
+  await db.exec('set role cbt_v2_executor');
+  try { await db.query('delete from public.cbt_attempts where exam_id=$1', [restricted]); }
+  finally { await db.exec('reset role'); }
   await role('anon');
   assert.deepEqual(await access(unclassified), { access: false, released: false });
   assert.deepEqual(await access(publicBank), { access: true, released: true });
@@ -263,6 +274,14 @@ test('policy predicates distinguish unclassified, public, assigned, unassigned a
   await db.query("update public.cbt_bank_security set correction_release_at=now()-interval '1 second' where exam_id=$1", [restricted]);
   await role('authenticated', student);
   assert.deepEqual(await access(restricted), { access: true, released: true });
+  const recordScore = async (answers: Record<string, number>) => {
+    const id = (await db.query<{attempt_id:string}>(
+      "select * from public.start_cbt_attempt_configured($1,array['Mathematics'],5,null,'practice',null)", [restricted],
+    )).rows[0].attempt_id;
+    await db.query('select * from public.submit_cbt_attempt_configured($1,$2::jsonb)', [id, JSON.stringify(answers)]);
+  };
+  await recordScore({'1':0,'2':0,'3':0,'4':0,'5':0});
+  await recordScore({'1':1,'2':0,'3':0,'4':0,'5':0});
   const visible = await db.query<{id:string;score:string|number}>("select id,score from public.cbt_attempts where exam_id=$1 and status='submitted' order by score desc", [restricted]);
   assert.deepEqual(visible.rows.map(row => Number(row.score)), [100,80]);
   const result = await db.query<{correct_option:string}>('select correct_option from public.get_cbt_result($1)', [visible.rows[0].id]);
@@ -314,7 +333,7 @@ test('revocation blocks every protected operation on an attempt opened while ass
   await assert.rejects(db.query('select * from public.get_cbt_attempt_paper($1)',[attempt]), /not found/i);
   await assert.rejects(db.query('select public.save_cbt_attempt_draft($1,$2::jsonb,2)',[attempt,'{}']), /not found/i);
   await assert.rejects(db.query("select * from public.submit_cbt_attempt_configured($1,'{}'::jsonb)",[attempt]), /not found/i);
-  await assert.rejects(db.query("select * from public.submit_cbt_attempt($1,$2,'{}'::jsonb)",[attempt,restricted]), /not found/i);
+  await assert.rejects(db.query("select * from public.submit_cbt_attempt($1,$2,'{}'::jsonb)",[attempt,restricted]), /permission denied/i);
   assert.equal((await db.query('select * from public.get_cbt_result($1)',[attempt])).rows.length, 0);
   assert.equal((await db.query('select * from public.get_cbt_attempt_history(50)')).rows.length, 0);
   assert.equal((await db.query('select id from public.cbt_attempts where id=$1',[attempt])).rows.length, 0);
@@ -463,6 +482,14 @@ async function seedBanks() {
     select e.id,'Mathematics','Seeded '||e.title,'A','B','C','D','A',1,1
     from public.cbt_exams e where e.id in ($1,$2,$3,$4)`,
     [adminUnclassified, adminRestricted, importPublic, importRestricted]);
+  // These synthetic rows stand in for already reviewed records; the migration
+  // does not infer this status for real legacy bank content.
+  await db.query(`update public.exam_questions set
+      review_status='approved',question_verification_status='approved_for_publication',
+      question_verified_by=$2,question_verified_at=now(),answer_verification_status='verified',
+      answer_verified_by=$2,answer_verified_at=now()
+    where exam_id=any($1)`,
+    [[adminUnclassified, adminRestricted, importPublic, importRestricted], admin]);
 }
 async function auditRows(exam: string) {
   await db.exec('reset role');
@@ -474,14 +501,32 @@ async function importBatch(exam: string, rows: Array<{ text: string; correct: st
   await db.exec('reset role');
   const importId = (await db.query<{id: string}>(`insert into public.question_imports
       (exam_id,exam_body,subject,paper_year,original_filename,mime_type,file_bytes,checksum,storage_path,status,item_count,approved_count)
-      values ($1,'WAEC','Mathematics',2024,'synthetic.pdf','application/pdf',1024,$2,$3,'extracted',$4,$4) returning id`,
+      values ($1,'WAEC','Mathematics',2024,'synthetic.pdf','application/pdf',1024,$2,$3,'extracted',$4,0) returning id`,
     [exam, 'a'.repeat(63) + String(rows.length % 10), storage, rows.length])).rows[0].id;
   for (const [index, row] of rows.entries()) {
-    await db.query(`insert into public.question_import_items(import_id,source_index,question_text,option_a,option_b,option_c,option_d,correct_option,review_status)
-      values ($1,$2,$3,'Alpha','Bravo','Charlie','Delta',$4,'approved')`,
-      [importId, index + 1, row.text, row.correct]);
+    await db.query(`insert into public.question_import_items(
+        import_id,source_index,question_text,option_a,option_b,option_c,option_d,correct_option,
+        source_page,source_question_number,question_verification_status,question_verified_by,question_verified_at,
+        answer_verification_status,answer_provenance,answer_verified_by,answer_verified_at,review_status
+      ) values ($1,$2::integer,$3,'Alpha','Bravo','Charlie','Delta',$4,1,$2::text,
+        'human_verified',$5::uuid,now(),$6,$7,$8::uuid,case when $8::uuid is null then null else now() end,'pending')`,
+      [importId, index + 1, row.text, row.correct, admin,
+        row.correct ? 'verified' : 'unanswered', row.correct ? 'HUMAN_VERIFIED' : 'UNVERIFIED', row.correct ? admin : null]);
   }
+  await db.query(`
+    insert into public.question_verification_events
+      (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id)
+    select i.id,'official_key_verified','administrator',i.answer_verified_by,
+      jsonb_build_object('key_source','Synthetic authoritative key','key_locator',i.source_question_number,
+        'source_identity_confirmed',true,'answer_option',i.correct_option),gen_random_uuid()
+    from public.question_import_items i
+    where i.import_id=$1 and i.answer_verification_status='verified'
+  `, [importId]);
   return importId;
+}
+
+async function approveBatch(importId: string) {
+  return db.query("update public.question_import_items set review_status='approved' where import_id=$1 and question_verification_status='human_verified' and answer_verification_status='verified' and correct_option is not null", [importId]);
 }
 
 test('bank inventory and classification are administrator-only, explicit and audited', async () => {
@@ -573,6 +618,7 @@ test('publication into an unclassified bank is refused, audited and leaves nothi
   await db.query("insert into public.cbt_exams(id,title,exam_body,subject,duration_minutes,is_active) values ($1,'Never classified','WAEC','Mathematics',30,true)", [pendingUnclassified]);
   await db.query("insert into public.exam_questions(exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position) values ($1,'Mathematics','Pre-existing','A','B','C','D','A',1,1)", [pendingUnclassified]);
   const importId = await importBatch(pendingUnclassified, [{ text: 'What is the capital of France?', correct: 'A' }], 'synthetic/unclassified.pdf');
+  await approveBatch(importId);
   await db.exec('set role service_role');
   await assert.rejects(
     db.query('select public.commit_question_import($1,$2)', [importId, admin]),
@@ -609,6 +655,7 @@ test('publication checks the administrator, inherits the bank classification and
     { text: 'Which gas do plants absorb during photosynthesis?', correct: 'A' },
     { text: 'What is the chemical symbol for sodium?', correct: 'B' },
   ], 'synthetic/public.pdf');
+  await approveBatch(good);
   // A signed-in non-administrator is never accepted as the approving actor,
   // even when the publisher calls with the service role.
   await db.exec('set role service_role');
@@ -630,6 +677,7 @@ test('publication checks the administrator, inherits the bank classification and
   await db.query("select public.cbt_bank_classify($1,'restricted',now()+interval '2 days')", [importRestricted]);
   await db.exec('reset role');
   const restrictedImport = await importBatch(importRestricted, [{ text: 'Confidential question text one?', correct: 'C' }], 'synthetic/restricted.pdf');
+  await approveBatch(restrictedImport);
   await db.exec('set role service_role');
   const restrictedResult = await db.query<{result: {inserted: number}}>('select public.commit_question_import($1,$2) as result', [restrictedImport, admin]);
   assert.equal(Number(restrictedResult.rows[0].result.inserted), 1);
@@ -649,10 +697,15 @@ test('an invalid approved batch publishes nothing', async () => {
     { text: 'A valid question that must not publish alone?', correct: 'A' },
     { text: 'short', correct: null },
   ], 'synthetic/atomic.pdf');
+  await assert.rejects(
+    db.query("update public.question_import_items set review_status='approved' where import_id=$1", [importId]),
+    /separately before publication approval|human verified|official-key evidence/i,
+  );
   await db.exec('set role service_role');
-  await assert.rejects(db.query('select public.commit_question_import($1,$2)', [importId, admin]), /invalid or incomplete/i);
+  const unapproved = await db.query<{ result: { inserted: number } }>('select public.commit_question_import($1,$2) as result', [importId, admin]);
+  assert.equal(Number(unapproved.rows[0].result.inserted), 0, 'unapproved items are not published');
   await db.exec('reset role');
-  assert.equal((await db.query('select id from public.exam_questions where exam_id=$1', [bank])).rows.length, 0, 'the batch rolled back completely');
+  assert.equal((await db.query('select id from public.exam_questions where exam_id=$1', [bank])).rows.length, 0, 'incomplete items remain outside the bank');
   const status = await db.query<{status: string; imported_count: number}>('select status,imported_count from public.question_imports where id=$1', [importId]);
   assert.equal(status.rows[0].status, 'extracted');
   assert.equal(Number(status.rows[0].imported_count), 0);
@@ -800,6 +853,7 @@ test('an import batch containing restricted text publishes nothing into a public
     { text: 'An ordinary question that is safe to publish?', correct: 'A' },
     { text: 'confidential 2026 mock which ion carries the charge in solution', correct: 'B' },
   ], 'synthetic/provenance.pdf');
+  await approveBatch(importId);
   await db.exec('set role service_role');
   await assert.rejects(db.query('select public.commit_question_import($1,$2)', [importId, admin]), /already exists in a restricted bank/i);
   await db.exec('reset role');

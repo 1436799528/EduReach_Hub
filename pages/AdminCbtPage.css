@@ -1,0 +1,26 @@
+
+.ai-question-solver{display:grid;gap:14px;margin:16px 0}
+.ai-question-solver>.admin-card-header{align-items:flex-start}
+.ai-question-solver h2{display:flex;align-items:center;gap:8px;margin:0 0 4px}
+.ai-question-solver-controls{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.ai-question-solver-controls label,.ai-solver-review-fields label{display:grid;gap:5px;min-width:min(260px,100%);font-size:13px;font-weight:600;color:#344054}
+.ai-question-solver-selection{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:6px;max-height:220px;overflow:auto;padding:10px;border:1px solid #e4e7ec;border-radius:9px}
+.ai-question-solver-select-row{display:flex;align-items:center;gap:8px;min-width:0;padding:5px}
+.ai-question-solver-select-row label{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
+.ai-question-solver-select-row .admin-text-btn{margin-left:auto}
+.ai-question-solver-proposals{display:grid;gap:10px}
+.ai-question-solver-proposals>.admin-card-header{margin:0}
+.ai-question-solver-proposal{display:grid;gap:8px;padding:14px;border:1px solid #e4e7ec;border-radius:10px;background:#fff}
+.ai-question-solver-proposal p{margin:0;color:#344054;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.ai-solver-status{padding:4px 8px;border-radius:999px;background:#f2f4f7;font-size:11px;font-weight:650;text-transform:capitalize}
+.ai-solver-status.status-disputed,.ai-solver-status.status-unresolved,.ai-solver-warning{color:#9a3412;background:#fff7ed}
+.ai-question-solver-notice{padding:9px 12px;border-radius:8px;background:#ecfdf3;color:#027a48}
+.ai-solver-review-fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.ai-solver-review-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-question-solver-proposal details summary{cursor:pointer;font-size:13px;font-weight:650}
+.ai-question-solver-proposal details dl{display:grid;gap:7px}
+.ai-question-solver-proposal details dl div{display:grid;grid-template-columns:minmax(125px,180px) 1fr;gap:10px;font-size:12px}
+.ai-question-solver-proposal details dt{font-weight:650;color:#475467;text-transform:capitalize}
+.ai-question-solver-proposal details dd{margin:0;white-space:pre-wrap}
+.ai-question-solver-failures{display:grid;gap:6px;padding:10px 12px;border:1px solid #fed7aa;border-radius:9px;background:#fff7ed;color:#9a3412;font-size:12px}
+.ai-question-solver-failures>div{display:flex;align-items:center;justify-content:space-between;gap:12px}

@@ -1723,6 +1723,8 @@
   max-height: calc(100vh - 70px - 20px);
   max-height: calc(100dvh - 70px - 20px);
 }
+
+.hub-menu-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--er-text-primary);

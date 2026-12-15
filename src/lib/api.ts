@@ -101,7 +101,7 @@ const fallbackServicesCatalog: ServiceItem[] = hubServices.map((srv, index) => (
 // Upcoming deadlines are loaded from the backend when configured
 const fallbackUpcomingItems: UpcomingItem[] = [];
 
-async function authHeaders(): Promise<Record<string, string>> {
+export async function authHeaders(): Promise<Record<string, string>> {
   try {
     const { data: { session } } = await supabase.auth.getSession();
     if (session?.access_token) return { Authorization: `Bearer ${session.access_token}` };
@@ -253,6 +253,24 @@ function readLocalCbtResult(attemptId: string): CbtResultPayload | null {
   return null;
 }
 
+async function fetchOwnedCbtReviewMarks(attemptId: string, userId: string): Promise<Record<string, true>> {
+  try {
+    const { data, error } = await supabase.from('cbt_attempts')
+      .select('review_marks,question_ids')
+      .eq('id', attemptId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error || !data || !Array.isArray(data.question_ids) || !data.review_marks ||
+        typeof data.review_marks !== 'object' || Array.isArray(data.review_marks)) return {};
+    const marks = data.review_marks as Record<string, unknown>;
+    if (Object.entries(marks).some(([position, value]) => !/^[1-9][0-9]*$/.test(position) || Number(position) > data.question_ids.length || value !== true)) return {};
+    return marks as Record<string, true>;
+  } catch {
+    // Older schemas may not have the review snapshot yet; result retrieval remains available.
+    return {};
+  }
+}
+
 export async function fetchCbtResult(attemptId: string): Promise<CbtResultPayload> {
   const localResult = readLocalCbtResult(attemptId);
   if (localResult && (attemptId.startsWith('guest-cbt-') || !isSupabaseConfigured)) return localResult;
@@ -260,99 +278,46 @@ export async function fetchCbtResult(attemptId: string): Promise<CbtResultPayloa
   if (isSupabaseConfigured) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error('Please sign in to view this CBT result.');
+    const reviewMarks = await fetchOwnedCbtReviewMarks(attemptId, user.id);
+    const { data, error } = await supabase.rpc('get_cbt_result_review', { p_attempt_id: attemptId });
 
-    const { data, error } = await supabase.rpc('get_cbt_result', { p_attempt_id: attemptId });
+    // Do not fall back to a browser-cached answer breakdown or the older RPC:
+    // neither can prove that each answer key is human-verified or include every
+    // frozen-paper slot. Preserve the saved score while withholding review data.
     if (error || !data?.length) {
-      // Dashboard attempts are already owner-scoped in cbt_attempts. If the
-      // legacy result RPC has no rows for a configured attempt, still show the
-      // authoritative saved score instead of leaving Review on an error screen.
-      const { data: savedAttempt } = await supabase
+      const { data: savedAttempt, error: attemptError } = await supabase
         .from('cbt_attempts')
         .select('id,exam_id,status,score,correct_answers,total_questions,submitted_at,mode,duration_minutes,selected_subjects,subject_plan')
         .eq('id', attemptId)
         .eq('user_id', user.id)
         .maybeSingle();
-
-      if (savedAttempt && savedAttempt.status === 'submitted') {
-        const { data: savedExam } = await supabase
-          .from('cbt_exams')
-          .select('id,title,exam_body,subject,duration_minutes')
-          .eq('id', savedAttempt.exam_id)
-          .maybeSingle();
-
-        const stored = readLocalCbtResult(attemptId);
-        let questions: CbtResultQuestion[] = [];
-        let answers: CbtResultAnswer[] = [];
-        // Only use the local answer breakdown for review if its score agrees
-        // with the score stored on the server. The score itself always comes
-        // from the owner-scoped database row above.
-        const breakdown = Array.isArray(stored?.breakdown)
-          && Number(stored.score) === Number(savedAttempt.score)
-          && Number(stored.correctAnswers) === Number(savedAttempt.correct_answers)
-          ? stored.breakdown
-          : null;
-
-        if (breakdown) {
-          try {
-            const paper = await fetchCbtAttemptPaper(attemptId);
-            questions = paper.questions.map((question) => {
-              const item = breakdown.find((entry) => Number(entry.question) === Number(question.position));
-              const correctIndex = Number(item?.correct);
-              return {
-                id: question.id,
-                position: question.position,
-                subject: question.subject,
-                question_text: question.text,
-                option_a: question.options[0],
-                option_b: question.options[1],
-                option_c: question.options[2],
-                option_d: question.options[3],
-                correct_option: Number.isInteger(correctIndex) && correctIndex >= 0 && correctIndex <= 3
-                  ? String.fromCharCode(65 + correctIndex)
-                  : null,
-                explanation: item?.explanation,
-              };
-            });
-            answers = paper.questions.map((question) => {
-              const item = breakdown.find((entry) => Number(entry.question) === Number(question.position));
-              const selectedIndex = Number(item?.selected);
-              const correctIndex = Number(item?.correct);
-              return {
-                question_id: question.id,
-                selected_option: item?.selected !== null && item?.selected !== undefined && Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex <= 3
-                  ? String.fromCharCode(65 + selectedIndex)
-                  : null,
-                is_correct: Number.isInteger(selectedIndex) && selectedIndex === correctIndex,
-              };
-            });
-          } catch {
-            // The saved scorecard remains available even if the question paper
-            // cannot be loaded for answer-by-answer review.
-          }
-        }
-
-        return {
-          attempt: {
-            id: savedAttempt.id,
-            exam_id: savedAttempt.exam_id,
-            score: savedAttempt.score,
-            correct_answers: savedAttempt.correct_answers,
-            total_questions: savedAttempt.total_questions,
-            submitted_at: savedAttempt.submitted_at,
-            mode: savedAttempt.mode,
-            duration_minutes: savedAttempt.duration_minutes,
-            subjects: savedAttempt.selected_subjects || [],
-          },
-          exam: savedExam || null,
-          answers,
-          questions,
+      if (attemptError) throw new Error(userFacingError(attemptError));
+      if (!savedAttempt || savedAttempt.status !== 'submitted') throw new Error('No completed CBT result was found for this account.');
+      const { data: savedExam } = await supabase
+        .from('cbt_exams')
+        .select('id,title,exam_body,subject,duration_minutes')
+        .eq('id', savedAttempt.exam_id)
+        .maybeSingle();
+      return {
+        attempt: {
+          id: savedAttempt.id,
+          exam_id: savedAttempt.exam_id,
+          score: savedAttempt.score,
+          correct_answers: savedAttempt.correct_answers,
+          total_questions: savedAttempt.total_questions,
+          submitted_at: savedAttempt.submitted_at,
+          mode: savedAttempt.mode,
+          duration_minutes: savedAttempt.duration_minutes,
           subjects: savedAttempt.selected_subjects || [],
-          plan: savedAttempt.subject_plan || [],
-        };
-      }
-
-      if (error) throw new Error(userFacingError(error));
-      throw new Error('No CBT result was found for this attempt.');
+          reviewMarks,
+        },
+        exam: savedExam || null,
+        answers: [],
+        questions: [],
+        subjects: savedAttempt.selected_subjects || [],
+        plan: savedAttempt.subject_plan || [],
+        reviewUnavailable: true,
+      };
     }
 
     const first = data[0];
@@ -361,6 +326,13 @@ export async function fetchCbtResult(attemptId: string): Promise<CbtResultPayloa
       .select('id,title,exam_body,subject,duration_minutes')
       .eq('id', first.exam_id)
       .maybeSingle();
+    const { data: savedAttempt } = await supabase
+      .from('cbt_attempts')
+      .select('mode,duration_minutes,selected_subjects,subject_plan')
+      .eq('id', attemptId)
+      .eq('user_id', user.id)
+      .eq('status', 'submitted')
+      .maybeSingle();
     const attempt = {
       id: first.attempt_id,
       exam_id: first.exam_id,
@@ -368,49 +340,51 @@ export async function fetchCbtResult(attemptId: string): Promise<CbtResultPayloa
       correct_answers: first.correct_answers,
       total_questions: first.total_questions,
       submitted_at: first.submitted_at,
+      reviewMarks,
+      mode: savedAttempt?.mode,
+      duration_minutes: savedAttempt?.duration_minutes,
+      subjects: savedAttempt?.selected_subjects || [],
     };
-    const answers: CbtResultAnswer[] = data.map((row: { question_id: string; selected_option?: string | null; is_correct?: boolean }) => ({
+    const answers: CbtResultAnswer[] = data.map((row: { question_id: string; selected_option?: string | null; is_correct?: boolean | null }) => ({
       question_id: row.question_id,
       selected_option: row.selected_option,
       is_correct: row.is_correct,
     }));
-    const questions: CbtResultQuestion[] = data.map((row: { question_id: string; position: number; question_text?: string; option_a?: string; option_b?: string; option_c?: string; option_d?: string; correct_option?: string | null; explanation?: string | null }) => ({
+    const questions: CbtResultQuestion[] = data.map((row: {
+      question_id: string; position: number; subject?: string | null; question_text?: string;
+      option_a?: string; option_b?: string; option_c?: string; option_d?: string;
+      shared_passage?: string | null; diagram_regions?: unknown; verified_correct_option?: string | null;
+      explanation?: string | null; answer_verified?: boolean; marks?: number | null; marks_awarded?: number | null;
+    }) => ({
       id: row.question_id,
       position: row.position,
+      subject: row.subject,
       question_text: row.question_text,
       option_a: row.option_a,
       option_b: row.option_b,
       option_c: row.option_c,
       option_d: row.option_d,
-      correct_option: row.correct_option,
+      shared_passage: row.shared_passage,
+      diagram_regions: row.diagram_regions,
+      correct_option: row.verified_correct_option,
       explanation: row.explanation,
+      answer_verified: row.answer_verified === true,
+      marks: row.marks,
+      marks_awarded: row.marks_awarded,
     }));
-    // The stored result RPC predates multi-subject papers, so the review does not
-    // carry subject names. The frozen paper does, so the subject is attached for
-    // the "performance by subject" breakdown. Best effort: a failure here must
-    // never stop a student from reading a result they already earned.
-    let attemptSubjects: string[] = [];
-    let plan: Array<{ subject: string; questions: number }> = [];
-    try {
-      const paper = await fetchCbtAttemptPaper(attemptId);
-      const byId = new Map(paper.questions.map((question) => [question.id, question.subject]));
-      questions.forEach((question) => { question.subject = byId.get(question.id) || ''; });
-      attemptSubjects = paper.attempt.subjects;
-      plan = paper.attempt.plan;
-      (attempt as Record<string, unknown>).mode = paper.attempt.mode;
-      (attempt as Record<string, unknown>).subjects = paper.attempt.subjects;
-    } catch {
-      // Result stays readable without the subject breakdown.
-    }
-    return { attempt, exam: exam || null, answers, questions, subjects: attemptSubjects, plan };
+    return {
+      attempt,
+      exam: exam || null,
+      answers,
+      questions,
+      subjects: savedAttempt?.selected_subjects || [],
+      plan: savedAttempt?.subject_plan || [],
+    };
   }
 
   try {
     const resultSuffix = `:cbt-result-${attemptId}`;
     const candidateKeys = new Set<string>([localStorageKey(`cbt-result-${attemptId}`)]);
-    // A completed scorecard is a direct, shareable destination. Allow a guest
-    // to reopen it with the exact attempt id even after signing out, without
-    // exposing the current student's entire result list.
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
       if (key?.startsWith('edureach-local:') && key.endsWith(resultSuffix)) candidateKeys.add(key);
@@ -422,8 +396,20 @@ export async function fetchCbtResult(attemptId: string): Promise<CbtResultPayloa
   } catch {
     // localStorage may be disabled
   }
-
   throw new Error('No CBT result was found for this attempt. Complete a CBT practice session to generate a scorecard.');
+}
+
+export async function fetchCbtReviewFigure(attemptId: string, questionId: string, figureIndex: number): Promise<Blob> {
+  if (!CBT_UUID.test(attemptId) || !CBT_UUID.test(questionId) || !Number.isInteger(figureIndex) || figureIndex < 0 || figureIndex > 2)
+    throw new Error('This review figure is unavailable.');
+  const headers = await authHeaders();
+  if (!headers.Authorization) throw new Error('Please sign in to view this result.');
+  const response = await fetch(apiUrl(`/api/cbt/attempts/${encodeURIComponent(attemptId)}/questions/${encodeURIComponent(questionId)}/figure/${figureIndex}`), {
+    headers: { Authorization: headers.Authorization },
+    cache: 'no-store',
+  });
+  if (!response.ok) throw new Error(response.status === 404 ? 'The source figure is unavailable.' : 'Unable to load this review figure.');
+  return response.blob();
 }
 
 export async function submitServiceRequest(payload: ServiceSubmitPayload) {
@@ -1260,6 +1246,23 @@ export type AdminQuestionImport = {
   attempts: number;
   extraction_error: string | null;
   extraction_warnings: string[];
+  extraction_diagnostics: {
+    pagesInspected?: number | null;
+    ocrPages?: number[];
+    pageDiagnostics?: Array<{ page: number; classification: string; ocrProcessed: boolean; confidence: number | null; detectedMarkers: number; extractedQuestions: number; warnings: string[] }>;
+    reconciliation?: {
+      candidatesExtracted?: number;
+      questionMarkersDetected?: number;
+      incomplete?: number;
+      structurallyComplete?: number;
+      missingOptions?: number;
+      unresolvedMarkers?: number;
+      unresolvedPages?: number[];
+      missingQuestionNumbers?: number[];
+      duplicateCandidates?: number;
+      [key: string]: unknown;
+    } | null;
+  };
   item_count: number;
   approved_count: number;
   imported_count: number;
@@ -1270,9 +1273,22 @@ export type AdminQuestionImport = {
   completed_at: string | null;
 };
 
+export type QuestionSourceRegion = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  coordinateSpace: 'normalized_page';
+  confidence: number | null;
+  origin: 'ocr' | 'administrator';
+  altText?: string;
+  caption?: string | null;
+};
+
 export type AdminQuestionImportItem = {
   id: string;
   source_index: number;
+  source_question_number: string | null;
   question_text: string;
   option_a: string;
   option_b: string;
@@ -1284,6 +1300,29 @@ export type AdminQuestionImportItem = {
   passage: string | null;
   topic: string | null;
   raw_text: string | null;
+  paper_instruction: string | null;
+  section_heading: string | null;
+  section_instruction: string | null;
+  question_instruction: string | null;
+  shared_passage: string | null;
+  question_type: 'mcq' | 'numerical' | 'short_answer' | 'theory' | 'comprehension';
+  marks: number | null;
+  answer_provenance: 'OFFICIAL_KEY' | 'AI_GENERATED' | 'HUMAN_VERIFIED' | 'UNVERIFIED';
+  answer_verification_status: 'verified' | 'needs_review' | 'conflicting' | 'unanswered' | 'unsupported_type';
+  verification_notes: string | null;
+  source_page: number | null;
+  source_region: QuestionSourceRegion | null;
+  diagram_regions: QuestionSourceRegion[];
+  original_ocr_extraction: Record<string, unknown>;
+  corrected_question_text: string | null;
+  correction_history: Array<Record<string, unknown>>;
+  is_manual_transcription: boolean;
+  question_verification_status: 'ocr_extracted' | 'needs_correction' | 'manual_transcription_pending' | 'human_verified' | 'approved_for_publication';
+  question_verified_by: string | null;
+  question_verified_at: string | null;
+  answer_verified_by: string | null;
+  answer_verified_at: string | null;
+  extraction_diagnostics: { visualReference?: boolean; extractionWarnings?: string[]; ocrConfidence?: number | null; ocrUsed?: boolean; originalOcrExtraction?: Record<string, unknown> };
   review_status: 'pending' | 'approved' | 'rejected' | 'imported';
   issues: string[];
   duplicate_of: string | null;
@@ -1297,127 +1336,6 @@ export type AdminQuestionImportDetail = {
   summary: { pending: number; approved: number; rejected: number; imported: number };
 };
 
-export async function fetchAdminQuestionImports(): Promise<AdminQuestionImport[]> {
-  const body = await adminApiFetch<{ items: AdminQuestionImport[] }>('/api/admin/question-imports');
-  return body.items || [];
-}
-
-export async function fetchAdminQuestionImport(id: string): Promise<AdminQuestionImportDetail> {
-  return await adminApiFetch<AdminQuestionImportDetail>(`/api/admin/question-imports/${encodeURIComponent(id)}`);
-}
-
-/**
- * Corrects the bank/subject/year association of an import. The server refuses
- * this once any question has been saved, because the bank rows carry the
- * provenance the change would rewrite.
- */
-export async function updateAdminQuestionImport(
-  id: string,
-  patch: {
-    examId?: string;
-    subject?: string;
-    paperYear?: number | null;
-    sourceName?: string | null;
-    sourceUrl?: string | null;
-    sourceVerified?: boolean;
-  },
-): Promise<AdminQuestionImport> {
-  const body = await adminApiFetch<{ item: AdminQuestionImport }>(
-    `/api/admin/question-imports/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: JSON.stringify(patch) },
-  );
-  return body.item;
-}
-
-export const IMPORT_UPLOAD_ACCEPT = [
-  '.pdf', '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.docx', '.xlsx', '.zip',
-].join(',');
-
-/**
- * Uploads with XMLHttpRequest rather than fetch because only XHR reports
- * upload progress. Extraction runs after the bytes arrive; the review screen
- * polls for its result, so this promise settles as soon as the file is stored.
- */
-export async function uploadAdminQuestionImport(
-  input: { file: File; filename: string; examId: string; subject: string; paperYear: number | string | null; sourceName?: string; sourceUrl?: string; sourceVerified?: boolean },
-  onProgress?: (fraction: number) => void,
-): Promise<{ item: AdminQuestionImport; duplicate: boolean }> {
-  const sign = await adminApiFetch<{ bucket: string; path: string; token: string; maxBytes: number }>('/api/admin/direct-uploads/question-import/sign', {
-    method: 'POST',
-    body: JSON.stringify({ filename: input.filename, examId: input.examId, subject: input.subject, paperYear: input.paperYear }),
-  });
-  if (input.file.size > sign.maxBytes) throw new Error('Question files must be 20 MB or smaller.');
-  onProgress?.(0.05);
-  const { error: uploadError } = await supabase.storage.from(sign.bucket).uploadToSignedUrl(sign.path, sign.token, input.file);
-  if (uploadError) throw new Error(userFacingError(uploadError, 'Unable to upload that file.'));
-  onProgress?.(0.9);
-  const result = await adminApiFetch<{ item: AdminQuestionImport; duplicate: boolean }>('/api/admin/direct-uploads/question-import/finalize', {
-    method: 'POST',
-    body: JSON.stringify({
-      path: sign.path, filename: input.filename, examId: input.examId, subject: input.subject,
-      paperYear: input.paperYear, sourceName: input.sourceName, sourceUrl: input.sourceUrl, sourceVerified: input.sourceVerified,
-    }),
-  });
-  onProgress?.(1);
-  return result;
-}
-
-export async function retryAdminQuestionImport(id: string): Promise<void> {
-  await adminApiFetch(`/api/admin/question-imports/${encodeURIComponent(id)}/retry`, { method: 'POST' });
-}
-
-export async function updateAdminQuestionImportItem(
-  importId: string,
-  itemId: string,
-  patch: Partial<Pick<AdminQuestionImportItem, 'question_text' | 'option_a' | 'option_b' | 'option_c' | 'option_d' | 'option_e' | 'correct_option' | 'explanation' | 'passage' | 'topic'>>,
-  expectedUpdatedAt: string,
-): Promise<{ item: AdminQuestionImportItem; blocking: string[] }> {
-  return await adminApiFetch(`/api/admin/question-imports/${encodeURIComponent(importId)}/items/${encodeURIComponent(itemId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify({
-      expectedUpdatedAt,
-      questionText: patch.question_text,
-      optionA: patch.option_a,
-      optionB: patch.option_b,
-      optionC: patch.option_c,
-      optionD: patch.option_d,
-      optionE: patch.option_e,
-      correctOption: patch.correct_option,
-      explanation: patch.explanation,
-      passage: patch.passage,
-      topic: patch.topic,
-    }),
-  });
-}
-
-export async function reviewAdminQuestionImportItem(
-  importId: string,
-  itemId: string,
-  action: 'approve' | 'reject' | 'reset',
-  expectedUpdatedAt: string,
-): Promise<AdminQuestionImportItem> {
-  const body = await adminApiFetch<{ item: AdminQuestionImportItem }>(
-    `/api/admin/question-imports/${encodeURIComponent(importId)}/items/${encodeURIComponent(itemId)}/review`,
-    { method: 'POST', body: JSON.stringify({ action, expectedUpdatedAt }) },
-  );
-  return body.item;
-}
-
-export async function commitAdminQuestionImport(id: string): Promise<{ inserted: number; duplicates: number; incomplete: number; remaining: number }> {
-  const body = await adminApiFetch<{ result: { inserted: number; duplicates: number; incomplete: number; remaining: number } }>(
-    `/api/admin/question-imports/${encodeURIComponent(id)}/commit`,
-    { method: 'POST' },
-  );
-  return body.result;
-}
-
-export async function deleteAdminQuestionImport(id: string): Promise<void> {
-  await adminApiFetch(`/api/admin/question-imports/${encodeURIComponent(id)}`, { method: 'DELETE' });
-}
-
-export async function fetchAdminQuestionImportSource(id: string): Promise<{ url: string; filename: string }> {
-  return await adminApiFetch<{ url: string; filename: string }>(`/api/admin/question-imports/${encodeURIComponent(id)}/source`);
-}
 
 export type PublicPdfDocument = {
   id: string;
@@ -1485,6 +1403,7 @@ export type AdminCbtExam = {
   subject: string;
   description: string | null;
   duration_minutes: number;
+  calculator_allowed: boolean;
   is_active: boolean;
   format_status: 'verified' | 'partially_verified' | 'unverified';
   official_guidance_url: string | null;
@@ -1564,12 +1483,25 @@ export async function fetchPastQuestionResources(filter: { exam?: string; subjec
  * rather than show questions it cannot grade.
  * ------------------------------------------------------------------ */
 
+export type CbtQuestionFigure = { url: string; altText: string; caption: string | null };
+export async function fetchCbtQuestionFigure(url: string): Promise<Blob> {
+  if (typeof url !== 'string' || !url.startsWith('/api/cbt/attempts/')) throw new EduReachError('Invalid question figure URL.', 'server');
+  const response = await fetch(url, { headers: await authHeaders(), credentials: 'same-origin' });
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (!response.ok || contentType !== 'image/png') throw new EduReachError('Question figure could not be loaded.', 'server', response.status);
+  const blob = await response.blob();
+  if (blob.size <= 0 || blob.size > 8 * 1024 * 1024 || blob.type !== 'image/png') throw new EduReachError('Question figure could not be loaded.', 'server');
+  return blob;
+}
 export type CbtQuestionPayload = {
   position: number;
   subject: string;
   id: string;
   text: string;
   options: string[];
+  /** Shared passage is repeated by reference in the frozen question rows. */
+  sharedPassage?: string | null;
+  figures?: CbtQuestionFigure[];
 };
 
 export type CbtAttemptPayload = {
@@ -1580,6 +1512,7 @@ export type CbtAttemptPayload = {
   expiresAt: string | null;
   mode: 'practice' | 'mock';
   durationMinutes: number | null;
+  calculatorAllowed: boolean;
   programme: string | null;
   subjects: string[];
   plan: Array<{ subject: string; questions: number; first: number; last: number }>;
@@ -1605,7 +1538,7 @@ export type CbtExamSummary = {
 export type CbtBankSubject = { subject: string; questionCount: number };
 
 export type CbtBankPayload = {
-  exam: { id: string; title: string; examBody: string; subject: string; description: string | null; defaultDurationMinutes: number | null; formatStatus?: 'verified' | 'partially_verified' | 'unverified'; officialGuidanceUrl?: string | null; formatNotes?: string | null; guidanceYear?: number | null };
+  exam: { id: string; title: string; examBody: string; subject: string; description: string | null; defaultDurationMinutes: number | null; calculatorAllowed: boolean; formatStatus?: 'verified' | 'partially_verified' | 'unverified'; officialGuidanceUrl?: string | null; formatNotes?: string | null; guidanceYear?: number | null };
   subjects: CbtBankSubject[];
   totalQuestions: number;
   limits: { minQuestions: number; maxQuestions: number; minMinutes: number; maxMinutes: number; maxSubjects: number } | null;
@@ -1655,14 +1588,19 @@ export type CbtResultQuestion = {
   option_b?: string;
   option_c?: string;
   option_d?: string;
+  shared_passage?: string | null;
+  diagram_regions?: unknown;
   correct_option?: string | null;
   explanation?: string | null;
+  answer_verified?: boolean;
+  marks?: number | null;
+  marks_awarded?: number | null;
 };
 
 export type CbtResultAnswer = {
   question_id: string;
   selected_option?: string | null;
-  is_correct?: boolean;
+  is_correct?: boolean | null;
 };
 
 export type CbtResultPayload = {
@@ -1677,6 +1615,7 @@ export type CbtResultPayload = {
     mode?: string;
     duration_minutes?: number | null;
     subjects?: string[];
+    reviewMarks?: Record<string, true>;
   };
   exam?: {
     id?: string;
@@ -1690,6 +1629,8 @@ export type CbtResultPayload = {
   subjects?: string[];
   plan?: Array<{ subject: string; questions: number; first?: number; last?: number }>;
   breakdown?: Array<{ question: number; subject?: string; selected: number | null; correct: number | null; explanation?: string | null; isCorrect?: boolean }>;
+  /** True when the secure verified-key review RPC is unavailable; score remains server-sourced. */
+  reviewUnavailable?: boolean;
   /** Guest submissions store the score alongside the attempt. */
   score?: number;
   correctAnswers?: number;
@@ -1771,7 +1712,7 @@ export async function startConfiguredCbt(payload: {
   return { ...body.attempt, paper: body.paper };
 }
 
-export type CbtSessionProtocol = { version: 1 } | { version: 2; scope: 'local-rehearsal' };
+export type CbtSessionProtocol = { version: 1 } | { version: 2; scope: 'local-rehearsal' | 'multi-device' };
 export class CbtProtocolUnavailableError extends EduReachError {
   constructor() { super('The CBT protocol is unavailable. Please retry.', 'server'); }
 }
@@ -1786,14 +1727,14 @@ export async function fetchCbtAttemptPaper(attemptId: string): Promise<{ attempt
   if (!protocol || typeof protocol !== 'object' || Array.isArray(protocol)) throw new CbtProtocolUnavailableError();
   const value = protocol as Record<string, unknown>;
   if (!((value.version === 1 && Object.keys(value).length === 1) ||
-        (value.version === 2 && value.scope === 'local-rehearsal' && Object.keys(value).length === 2))) {
+        (value.version === 2 && ['local-rehearsal', 'multi-device'].includes(String(value.scope)) && Object.keys(value).length === 2))) {
     throw new CbtProtocolUnavailableError();
   }
   return { ...body, protocol: value as CbtSessionProtocol, serverTime: body.serverTime || new Date().toISOString() };
 }
 
-/** Local-rehearsal transport only. Public finalization remains unavailable. */
-export type CbtV2Snapshot = { protocol: 2; revision: number; answers: Record<string, number>; status: string; questionIds: string[] };
+/** Versioned transport is enabled only by the explicit server-side rollout mode. */
+export type CbtV2Snapshot = { protocol: 2; revision: number; answers: Record<string, number>; reviewMarks?: Record<string, true>; status: string; questionIds: string[]; expiresAt?: string | null; serverTime?: string };
 export type CbtV2Outcome = { protocol: 2; outcome: 'accepted' | 'replayed' | 'conflict' | 'expired' | 'closed' | 'session_revoked' | 'submitted' | 'already_submitted'; revision?: number; acceptedRevision?: number; answers?: Record<string, number>; status?: string; result?: Record<string, unknown> };
 
 function validCbtV2Outcome(value: unknown, kind: 'answer' | 'finalize'): value is CbtV2Outcome {
@@ -1821,8 +1762,13 @@ export async function fetchCbtV2State(attemptId: string): Promise<CbtV2Snapshot>
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new EduReachError('The server returned an invalid CBT state.', 'server');
   const row = data as Record<string, unknown>;
   const paper = row.questionIds;
+  const reviewMarks = row.reviewMarks === undefined ? {} : row.reviewMarks;
   if (row.protocol !== 2 || !validCbtV2Revision(row.revision) || !validCbtV2Draft(row.answers) || typeof row.status !== 'string' ||
-      !validCbtV2QuestionIds(paper) || Object.keys(row.answers).some(position => Number(position) > paper.length)) {
+      !reviewMarks || typeof reviewMarks !== 'object' || Array.isArray(reviewMarks) ||
+      Object.entries(reviewMarks).some(([position, marked]) => !/^[1-9][0-9]*$/.test(position) || !validCbtV2Revision(Number(position)) || Number(position) > (Array.isArray(paper) ? paper.length : 0) || marked !== true) ||
+      !validCbtV2QuestionIds(paper) || Object.keys(row.answers).some(position => Number(position) > paper.length) ||
+      (row.expiresAt !== undefined && row.expiresAt !== null && (typeof row.expiresAt !== 'string' || !Number.isFinite(Date.parse(row.expiresAt)))) ||
+      (row.serverTime !== undefined && (typeof row.serverTime !== 'string' || !Number.isFinite(Date.parse(row.serverTime))))) {
     throw new EduReachError('The server returned an invalid CBT state.', 'server');
   }
   return row as CbtV2Snapshot;
@@ -1853,6 +1799,22 @@ export async function openCbtV2WritingSession(attemptId: string, requestKey: str
   if (!validCbtV2WritingSession(data)) throw new EduReachError('The server returned an invalid CBT writing session.', 'server');
   return data;
 }
+export async function sendCbtV2ReviewMark(attemptId: string, operation: { expectedRevision: number; operationKey: string; questionId: string; marked: boolean; sessionId: string; sessionGeneration: number }): Promise<{ protocol: 2; outcome: 'accepted' | 'replayed' | 'conflict' | 'expired' | 'closed'; revision: number; status: string; reviewMarks: Record<string, true> }> {
+  const data = await jsonFetch<unknown>(`/api/cbt/v2/attempts/${encodeURIComponent(attemptId)}/review`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', ...await cbtV2Headers() },
+    body: JSON.stringify({ protocol: 2, ...operation }),
+  }, body => Boolean(body && typeof body === 'object' && ['conflict', 'expired', 'closed'].includes(String((body as Record<string, unknown>).outcome))));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new EduReachError('The server returned an invalid review response.', 'server');
+  const row = data as Record<string, unknown>;
+  const marks = row.reviewMarks;
+  if (row.protocol !== 2 || !['accepted', 'replayed', 'conflict', 'expired', 'closed'].includes(String(row.outcome)) ||
+      !validCbtV2Revision(row.revision) || typeof row.status !== 'string' || !marks || typeof marks !== 'object' || Array.isArray(marks) ||
+      Object.entries(marks).some(([position, value]) => !/^[1-9][0-9]*$/.test(position) || value !== true)) {
+    throw new EduReachError('The server returned an invalid review response.', 'server');
+  }
+  return row as { protocol: 2; outcome: 'accepted' | 'replayed' | 'conflict' | 'expired' | 'closed'; revision: number; status: string; reviewMarks: Record<string, true> };
+}
+
 export async function sendCbtV2Operation(attemptId: string, kind: 'answer' | 'finalize', operation: { expectedRevision: number; operationKey: string; questionId?: string; selected?: number | null; sessionId: string; sessionGeneration: number }): Promise<CbtV2Outcome> {
   const data = await jsonFetch<unknown>(`/api/cbt/v2/attempts/${encodeURIComponent(attemptId)}/${kind}`, {
     method: kind === 'answer' ? 'PATCH' : 'POST',
@@ -1912,7 +1874,19 @@ export async function submitConfiguredCbt(attemptId: string, answers: Record<num
     body: JSON.stringify({ answers }),
   });
   try {
-    localStorage.setItem(localStorageKey(`cbt-result-${body.attemptId}`), JSON.stringify(body));
+    // Keep the legacy response fields for the score-detail reconciliation path,
+    // and also persist the result payload shape consumed by CbtResultsPage.
+    // Without `attempt`, guest/local fallback results silently rendered as 0/0.
+    localStorage.setItem(localStorageKey(`cbt-result-${body.attemptId}`), JSON.stringify({
+      ...body,
+      attempt: {
+        id: body.attemptId,
+        score: body.score,
+        correct_answers: body.correctAnswers,
+        total_questions: body.totalQuestions,
+        submitted_at: new Date().toISOString(),
+      },
+    }));
     localStorage.setItem(localStorageKey('last-cbt-attempt'), body.attemptId);
   } catch {
     // localStorage may be disabled

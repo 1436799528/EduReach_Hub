@@ -129,7 +129,7 @@ the insert.
 | `service_view` | service | Which service pages attract demand | `slug` (string, 80) |
 | `service_submit` | service | Which services are completed, not just browsed | `slug` (string, 80) |
 | `cbt_setup_view` | cbt | Which exam bodies reach the setup wizard | `mode` (string, 20) |
-| `cbt_start` | cbt | Which banks are actually attempted | `examId` (string, 64), `examTitle` (string, 120) |
+| `cbt_start` | cbt | Which banks are actually attempted | `examId` (string, 64), `examTitle` (string, 120), `sessionMode` (string, 20) |
 | `cbt_submit` | cbt | Attempt completion — the denominator for `cbt_start` | `examId` (string, 64) |
 | `notification_open` | notification | Whether NTF-1's notifications are read, not just delivered | `status` (string, 30) |
 | `client_error` | reliability | That a page failed in the browser (P2-2) — an alert, not a trace | `source` (string, 24, required), `kind` (string, 64) |

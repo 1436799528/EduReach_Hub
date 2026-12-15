@@ -615,7 +615,7 @@ export async function runIngestion(supabase: NewsroomSupabase, options: IngestOp
       publishedAt: item.publishedAt,
       sourceTier: source.tier,
       relevanceScore: classification.score,
-    });
+    }, { now: now() });
 
     if (!gate.passed) {
       record('rejected', `quality_gate:${gate.errors[0] || 'failed'}`, classification.category);

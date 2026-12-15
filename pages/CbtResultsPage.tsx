@@ -1,9 +1,9 @@
 import { userFacingError } from '../lib/errors';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download, MoreHorizontal, Printer, RotateCcw, Trash2, X } from 'lucide-react';
 import HubLayout from '../src/components/HubLayout';
 import CbtResultSlip from '../src/components/CbtResultSlip';
-import { deleteCbtAttempt, fetchCbtResult, reportCbtQuestion, type CbtResultPayload, type CbtResultQuestion, type CbtResultAnswer, type QuestionReportCategory } from '../src/lib/api';
+import { deleteCbtAttempt, fetchCbtResult, fetchCbtReviewFigure, reportCbtQuestion, type CbtResultPayload, type CbtResultQuestion, type CbtResultAnswer, type QuestionReportCategory } from '../src/lib/api';
 import { LoadingState, ErrorState, InlineNotice } from '../src/components/AsyncState';
 import { localStorageKey } from '../src/lib/localPreview';
 import { isSupabaseConfigured, supabase } from '../src/lib/supabase';
@@ -104,6 +104,34 @@ function ReportQuestionControl({ questionId }: { questionId: string }) {
   );
 }
 
+function CbtReviewFigure({ attemptId, question, index, figure }: { attemptId: string; question: CbtResultQuestion; index: number; figure: unknown }) {
+  const [requested, setRequested] = useState(false);
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const item = figure && typeof figure === 'object' ? figure as Record<string, unknown> : {};
+  const altText = typeof item.altText === 'string' ? item.altText : `Question ${question.position} source figure`;
+  const caption = typeof item.caption === 'string' ? item.caption : '';
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  async function loadFigure() {
+    setRequested(true);
+    if (busy || url) return;
+    setBusy(true);
+    setError('');
+    try { setUrl(URL.createObjectURL(await fetchCbtReviewFigure(attemptId, question.id, index))); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Unable to load this figure.'); }
+    finally { setBusy(false); }
+  }
+  return <figure className="er-result-review-figure">
+    {requested && url ? <img src={url} alt={altText} loading="lazy" /> : <button type="button" className="er-result-review-figure-load" onClick={() => void loadFigure()} disabled={busy}>
+      {busy ? 'Loading source figure…' : 'Load source figure'}
+    </button>}
+    {caption && <figcaption>{caption}</figcaption>}
+    <span className="er-result-review-figure-alt">Figure description: {altText}</span>
+    {error && <span className="er-result-review-figure-error" role="status">{error}</span>}
+  </figure>;
+}
+
 export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptId?: string } = {}) {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -112,6 +140,7 @@ export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptI
   const [studentName, setStudentName] = useState('Guest student');
   const [studentId, setStudentId] = useState('');
   const [showReview, setShowReview] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'correct' | 'incorrect' | 'unanswered'>('all');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -120,7 +149,7 @@ export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptI
   // A ref, not the busy state: a second click can land before React rerenders.
   const deleteInFlight = useRef(false);
 
-  const loadResult = () => {
+  const loadResult = useCallback(() => {
     const attemptId = routeAttemptId || new URLSearchParams(window.location.search).get('attempt') || localStorage.getItem(localStorageKey('last-cbt-attempt')) || '';
     if (!attemptId) {
       setError('No CBT attempt was selected. Complete a practice test to generate a result.');
@@ -133,11 +162,11 @@ export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptI
       .then(setResult)
       .catch((value) => setError(userFacingError(value, 'Unable to load the CBT result.')))
       .finally(() => setLoading(false));
-  };
+  }, [routeAttemptId]);
 
   useEffect(() => {
     loadResult();
-  }, [routeAttemptId]);
+  }, [loadResult]);
 
   useEffect(() => {
     if (confirmDelete && deleteDialog.current && !deleteDialog.current.open) deleteDialog.current.showModal();
@@ -170,12 +199,23 @@ export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptI
     if (!isSupabaseConfigured || user.isLocal) return;
     void supabase.from('profiles').select('full_name,matric_number,jamb_reg_no').eq('id', user.id).maybeSingle().then(({ data }) => {
       if (data?.full_name) setStudentName(data.full_name);
-      if (data?.matric_number || data?.jamb_reg_no) setStudentId(data.matric_number || data.jamb_reg_no || studentId);
+      if (data?.matric_number || data?.jamb_reg_no) {
+        const verifiedStudentId = data.matric_number || data.jamb_reg_no || '';
+        setStudentId((current) => verifiedStudentId || current);
+      }
     });
   }, [user]);
 
   const questions: CbtResultQuestion[] = result?.questions ?? [];
   const answers: CbtResultAnswer[] = result?.answers ?? [];
+  const visibleReviewQuestions = questions.filter((question) => {
+    const answer = answers.find((item) => item.question_id === question.id);
+    const unanswered = answer?.selected_option === null || answer?.selected_option === undefined;
+    if (reviewFilter === 'unanswered') return unanswered;
+    if (reviewFilter === 'correct') return question.answer_verified === true && answer?.is_correct === true;
+    if (reviewFilter === 'incorrect') return question.answer_verified === true && answer?.selected_option != null && answer.is_correct === false;
+    return true;
+  });
 
   const subjectRows = (() => {
     if (!questions.some((question) => question.subject)) {
@@ -504,31 +544,47 @@ export default function CbtResultsPage({ attemptId: routeAttemptId }: { attemptI
               {showReview && (
                 <section className="er-result-review" aria-labelledby="review-heading">
                   <h2 id="review-heading">Review answers</h2>
-                  <p className="er-result-review-intro">Use the corrections below to prepare for your next test.</p>
+                  <p className="er-result-review-intro">Answers and explanations appear only after the attempt is submitted and the answer has passed human verification.</p>
+                  {result.reviewUnavailable && <p role="status" className="er-result-review-pending">Secure answer review is not available yet. Your saved server-side score is unchanged.</p>}
+                  <div className="er-result-review-filters" role="group" aria-label="Filter answer review">
+                    {([
+                      ['all', 'All questions'], ['correct', 'Correct'], ['incorrect', 'Incorrect'], ['unanswered', 'Unanswered'],
+                    ] as const).map(([filter, label]) => <button key={filter} type="button" aria-pressed={reviewFilter === filter}
+                      className={reviewFilter === filter ? 'is-active' : ''} onClick={() => setReviewFilter(filter)}>{label}</button>)}
+                  </div>
                   <div className="er-result-review-list">
-                    {questions.map((question) => {
+                    {visibleReviewQuestions.map((question) => {
                       const answer = answers.find((item) => item.question_id === question.id);
-                      const selectedIndex = answer?.selected_option ? String(answer.selected_option).charCodeAt(0) - 65 : null;
-                      // The key is released only for questions the student attempted,
-                      // so `correct_option` can legitimately be null. A
-                      // null must render as "not attempted" - falling back to 'A'
-                      // would point at the wrong option.
-                      const keyReleased = Boolean(question.correct_option);
+                      const selected = answer?.selected_option || null;
+                      const isUnanswered = selected === null || selected === undefined;
+                      const keyReleased = question.answer_verified === true && Boolean(question.correct_option);
                       const correctIndex = keyReleased ? String(question.correct_option).charCodeAt(0) - 65 : -1;
+                      const selectedIndex = selected ? String(selected).charCodeAt(0) - 65 : -1;
+                      const state = !keyReleased ? 'pending' : isUnanswered ? 'unanswered' : answer?.is_correct === true ? 'correct' : answer?.is_correct === false ? 'incorrect' : 'pending';
                       const options = [question.option_a, question.option_b, question.option_c, question.option_d];
+                      const regions = Array.isArray(question.diagram_regions) ? question.diagram_regions.slice(0, 3) : [];
                       return (
-                        <article className={`er-result-review-card ${keyReleased ? (answer?.is_correct ? 'is-correct' : 'is-wrong') : ''}`} key={question.id}>
-                          <div className="er-result-review-head"><strong>Question {question.position}{question.subject ? ` · ${question.subject}` : ''}</strong><span>{keyReleased ? (answer?.is_correct ? 'Correct' : 'Review this answer') : 'Not attempted'}</span></div>
+                        <article className={`er-result-review-card ${state === 'correct' ? 'is-correct' : state === 'incorrect' ? 'is-wrong' : ''}`} key={question.id}>
+                          <div className="er-result-review-head"><strong>Question {question.position}{question.subject ? ` · ${question.subject}` : ''}</strong><span>
+                            {result?.attempt.reviewMarks?.[String(question.position)] ? 'Marked for review · ' : ''}
+                            {state === 'correct' ? 'Correct' : state === 'incorrect' ? 'Incorrect' : state === 'unanswered' ? 'Unanswered' : 'Pending verification'}
+                          </span></div>
+                          {question.shared_passage && <blockquote className="er-result-review-passage">{question.shared_passage}</blockquote>}
                           <h3>{question.question_text}</h3>
+                          {regions.map((figure, index) => <CbtReviewFigure key={`${question.id}-figure-${index}`} attemptId={result?.attempt.id || ''} question={question} index={index} figure={figure} />)}
                           <div className="er-result-review-options">
-                            {options.map((option, index) => <div className={`${index === correctIndex ? 'is-answer' : ''} ${index === selectedIndex && index !== correctIndex ? 'is-selected-wrong' : ''}`} key={index}><b>{String.fromCharCode(65 + index)}.</b> {option ?? ''}</div>)}
+                            {options.map((option, index) => option ? <div className={`${index === correctIndex ? 'is-answer' : ''} ${index === selectedIndex && index !== correctIndex ? 'is-selected-wrong' : ''} ${index === selectedIndex && index === correctIndex ? 'is-selected-correct' : ''}`} key={index}>
+                              <b>{String.fromCharCode(65 + index)}.</b> {option}{index === selectedIndex ? ' · Your answer' : ''}{index === correctIndex ? ' · Verified answer' : ''}
+                            </div> : null)}
                           </div>
-                          {question.explanation && <p><strong>Explanation:</strong> {question.explanation}</p>}
-                          {!keyReleased && <p>You did not attempt this question, so its answer is not shown.</p>}
+                          {keyReleased ? <p className="er-result-review-marks"><strong>Verified answer:</strong> {question.correct_option}{isUnanswered ? ' · Not answered' : ''} · <strong>Marks:</strong> {question.marks_awarded ?? 0}/{question.marks ?? 1}</p>
+                            : <p className="er-result-review-pending" role="status">The correct answer and explanation are pending human verification.</p>}
+                          {keyReleased && question.explanation && <p><strong>Explanation:</strong> {question.explanation}</p>}
                           <ReportQuestionControl questionId={question.id} />
                         </article>
                       );
                     })}
+                    {!visibleReviewQuestions.length && <p className="er-result-review-pending">No questions match this filter.</p>}
                   </div>
                 </section>
               )}

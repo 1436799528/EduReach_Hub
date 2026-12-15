@@ -142,6 +142,13 @@ backend.get('/rest/v1/cbt_attempts', (req, res) => {
   if (cbtPaperFixture === 'read-error') return res.status(503).json({ code: 'DB_DOWN', message: 'synthetic internal database error' });
   // A missing column fails every query that lists it, in whatever shape.
   if (cbtProtocolColumnMissing && /(^|,)\s*protocol\s*(,|$)/.test(String(req.query.select || ''))) return res.status(400).json({ code: '42703', message: 'column protocol does not exist' });
+  // Legacy-write route protocol lookups are separate from paper reads. Keep a
+  // synthetic owned legacy row available for those routes even when a paper
+  // fixture intentionally exercises the missing-attempt path.
+  if (req.query.id === 'eq.test-attempt' && req.query.select === 'protocol') {
+    const row = { protocol: 'legacy' };
+    return res.json(wantsObject ? row : [row]);
+  }
   if (cbtPaperFixture !== 'missing') {
     const row = { id: 'test-attempt', exam_id: 'test-exam', protocol: cbtPaperProtocol, status: cbtPaperStatus, current_question: 0, answers_draft: {}, question_ids: cbtPaperProtocol === 'v2' ? cbtPaperQuestionIds : [], cbt_exams: {} };
     return res.json(wantsObject ? row : [row]);
@@ -165,6 +172,7 @@ backend.get('/rest/v1/cbt_bank_security', (req, res) => {
 });
 let cbtBankAccess = true;
 backend.post('/rest/v1/rpc/cbt_bank_candidate_access', (_req, res) => res.json(cbtBankAccess));
+backend.post('/rest/v1/rpc/cbt_v2_public_bank_access', (_req, res) => res.json(cbtBankAccess));
 let cbtQuestionsMissing = false;
 let questionListFixture = false;
 backend.get('/rest/v1/exam_questions', (req, res) => {
@@ -191,9 +199,25 @@ backend.get('/rest/v1/exam_questions', (req, res) => {
 let importReady = false;
 let bankGuardReady = true;
 let importCommitCalls = 0;
-let importReviewItem = { id: 'item-1', import_id: 'import-1', question_text: 'Which answer is correct?', option_a: 'First', option_b: 'Second', option_c: 'Third', option_d: 'Fourth', option_e: null as string | null, correct_option: 'B' as string | null, explanation: null as string | null, passage: null as string | null, topic: null as string | null, review_status: 'pending', issues: [] as string[], duplicate_of: null, updated_at: '2026-01-01T00:00:00.000Z' };
-backend.get('/rest/v1/question_imports', (_req, res) => res.json({ id: 'import-1', status: 'extracted', approved_count: 1, exam_id: 'exam-1', subject: 'Mathematics' }));
+let importReviewItem = { id: 'item-1', import_id: 'import-1', question_text: 'Which answer is correct?', option_a: 'First', option_b: 'Second', option_c: 'Third', option_d: 'Fourth', option_e: null as string | null, correct_option: 'B' as string | null, explanation: null as string | null, passage: null as string | null, topic: null as string | null, source_page: 1, source_question_number: '1', question_type: 'mcq', source_region: null, diagram_regions: [], review_status: 'pending', issues: [] as string[], duplicate_of: null, updated_at: '2026-01-01T00:00:00.000Z' };
+backend.get('/rest/v1/question_imports', (_req, res) => res.json({ id: 'import-1', status: 'extracted', approved_count: 1, exam_id: 'exam-1', subject: 'Mathematics', extraction_diagnostics: { pagesInspected: 15 } }));
 backend.get('/rest/v1/question_import_items', (_req, res) => res.json(importReviewItem));
+let verificationEventRows: Array<Record<string, unknown>> = [];
+backend.get('/rest/v1/question_verification_events', (req, res) => {
+  recorded.push(`GET question_verification_events ${JSON.stringify(req.query)}`);
+  const rows = verificationEventRows.filter((row) => row.import_item_id === String(req.query.import_item_id || '').replace(/^eq\./, '') && (!req.query.client_event_id || row.client_event_id === String(req.query.client_event_id).replace(/^eq\./, '')));
+  const wantsObject = String(req.header('accept') || '').includes('vnd.pgrst.object');
+  if (wantsObject) return rows.length ? res.json(rows[0]) : res.status(406).json({ code: 'PGRST116', message: 'No rows' });
+  return res.json(rows);
+});
+backend.post('/rest/v1/question_verification_events', (req, res) => {
+  recorded.push(`POST question_verification_events ${JSON.stringify(req.body)}`);
+  if (verificationEventRows.some((row) => row.import_item_id === req.body.import_item_id && row.client_event_id === req.body.client_event_id))
+    return res.status(409).json({ code: '23505', message: 'duplicate key value violates unique constraint' });
+  const row = { id: `event-${verificationEventRows.length + 1}`, ...req.body, created_at: new Date().toISOString() };
+  verificationEventRows = [...verificationEventRows, row];
+  return res.json(row);
+});
 backend.patch('/rest/v1/question_import_items', (req, res) => {
   if (req.query.updated_at !== `eq.${importReviewItem.updated_at}` || req.query.review_status !== `eq.${importReviewItem.review_status}`) return res.json([]);
   importReviewItem = { ...importReviewItem, ...req.body };
@@ -295,14 +319,14 @@ backend.get('/rest/v1/cbt_exams', (req, res) => {
   return res.json(String(req.header('accept') || '').includes('vnd.pgrst.object') ? row : [row]);
 });
 backend.post('/rest/v1/exam_questions', (req, res) => {
-  recorded.push('POST exam_questions');
+  recorded.push(`POST exam_questions body=${JSON.stringify(req.body)}`);
   const failure = questionWriteFailure();
   if (failure) return res.status(failure.status).json(failure.body);
   const row = { id: 'question-new', exam_id: 'exam-1', position: 1 };
   return res.status(201).json(String(req.header('accept') || '').includes('vnd.pgrst.object') ? row : [row]);
 });
 backend.patch('/rest/v1/exam_questions', (req, res) => {
-  recorded.push('PATCH exam_questions');
+  recorded.push(`PATCH exam_questions body=${JSON.stringify(req.body)}`);
   const failure = questionWriteFailure();
   if (failure) return res.status(failure.status).json(failure.body);
   const row = { id: 'question-1', exam_id: 'exam-1', position: 1 };
@@ -765,6 +789,38 @@ test('staff question list applies bounded pages and filters before returning row
   } finally { questionListFixture = false; }
 });
 
+test('verification evidence is admin-only, structured, append-only and idempotent', async () => {
+  verificationEventRows = [];
+  recorded.length = 0;
+  const base = '/api/admin/question-imports/import-1/items/item-1/verification-events';
+  assert.equal((await call(base, 'student')).status, 403);
+  const badAi = await call(base, 'content_editor', {
+    method: 'POST', headers: jsonHeaders,
+    body: JSON.stringify({ eventType: 'ai_solved', evidence: {}, clientEventId: 'c1111111-1111-4111-8111-111111111111' }),
+  });
+  assert.equal(badAi.status, 400, 'a browser administrator cannot create an AI claim');
+  assert.equal(recorded.some((entry) => entry.startsWith('POST question_verification_events')), false);
+  const badKey = await call(base, 'content_editor', {
+    method: 'POST', headers: jsonHeaders,
+    body: JSON.stringify({ eventType: 'official_key_verified', evidence: { key_source: 'unidentified', key_locator: '', source_identity_confirmed: false }, clientEventId: 'c1111111-1111-4111-8111-111111111112' }),
+  });
+  assert.equal(badKey.status, 422);
+  const request = {
+    method: 'POST', headers: jsonHeaders,
+    body: JSON.stringify({ eventType: 'human_reviewed', evidence: { review_summary: 'Reviewed wording against the printed page; answer status remains separately recorded.' }, clientEventId: 'c1111111-1111-4111-8111-111111111113' }),
+  };
+  const first = await call(base, 'content_editor', request);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const replay = await call(base, 'content_editor', request);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(first.body.event.id, replay.body.event.id);
+  assert.equal(verificationEventRows.length, 1);
+  assert.ok(recorded.some((entry) => entry.startsWith('RPC admin_audit_log') && entry.includes('question_verification_evidence')));
+  const history = await call(base, 'content_editor');
+  assert.equal(history.status, 200);
+  assert.equal(history.body.events.length, 1);
+});
+
 test('import publication fails closed without its migration and stale reviews are rejected', async () => {
   const basePath = '/api/admin/question-imports/import-1';
   const json = { 'Content-Type': 'application/json' };
@@ -786,10 +842,10 @@ test('import publication fails closed without its migration and stale reviews ar
   assert.equal((await call(review, 'student', { method: 'POST', headers: json, body: JSON.stringify({ action: 'approve' }) })).status, 403);
   const stale = await call(review, 'content_editor', { method: 'POST', headers: json, body: JSON.stringify({ action: 'approve', expectedUpdatedAt: '2025-01-01T00:00:00.000Z' }) });
   assert.equal(stale.status, 409);
-  const valid = await call(review, 'content_editor', { method: 'POST', headers: json, body: JSON.stringify({ action: 'approve', expectedUpdatedAt: importReviewItem.updated_at }) });
-  assert.equal(valid.status, 200);
-  assert.equal(importReviewItem.review_status, 'approved');
-  assert.ok(recorded.some(entry => entry.includes('question_import_approve')));
+  const unverified = await call(review, 'content_editor', { method: 'POST', headers: json, body: JSON.stringify({ action: 'approve', expectedUpdatedAt: importReviewItem.updated_at }) });
+  assert.equal(unverified.status, 422);
+  assert.equal(importReviewItem.review_status, 'pending', 'unverified wording cannot be approved');
+  assert.match(unverified.body.error, /Verify the question wording/);
   const editPath = `${basePath}/items/item-1`;
   const missingVersion = await call(editPath, 'content_editor', { method: 'PATCH', headers: json, body: JSON.stringify({ questionText: 'A different question?' }) });
   assert.equal(missingVersion.status, 400);
@@ -1185,7 +1241,7 @@ test('readiness fails closed when the CBT protocol column is unavailable', async
 });
 
 test('local CBT v2 HTTP rejects bad protocol and forwards caller-bound operations without service fallback', async () => {
-  const previous = { node: process.env.NODE_ENV, netlify: process.env.NETLIFY, flag: process.env.CBT_V2_LOCAL_REHEARSAL, key: process.env.VITE_SUPABASE_PUBLISHABLE_KEY, anon: process.env.VITE_SUPABASE_ANON_KEY, url: process.env.VITE_SUPABASE_URL };
+  const previous = { node: process.env.NODE_ENV, netlify: process.env.NETLIFY, flag: process.env.CBT_V2_LOCAL_REHEARSAL, multi: process.env.CBT_V2_MULTI_DEVICE, key: process.env.VITE_SUPABASE_PUBLISHABLE_KEY, anon: process.env.VITE_SUPABASE_ANON_KEY, url: process.env.VITE_SUPABASE_URL };
   const id = 'a1111111-1111-4111-8111-111111111111';
   const question = 'b1111111-1111-4111-8111-111111111111';
   const key = 'c1111111-1111-4111-8111-111111111111';
@@ -1220,7 +1276,7 @@ test('local CBT v2 HTTP rejects bad protocol and forwards caller-bound operation
     assert.ok(!recorded.includes('RPC get_cbt_attempt_paper'), 'v2 does not call the fenced legacy reader');
     const questionQuery = recorded.find(entry => entry.startsWith('GET exam_questions')) || '';
     assert.match(questionQuery, /exam_id=eq\.test-exam/);
-    assert.match(questionQuery, /review=neq\.rejected/);
+    assert.match(questionQuery, /review=eq\.approved/, 'a frozen paper must still contain only verified questions');
     assert.doesNotMatch(questionQuery, /active=eq\.true/, 'a deactivated bank does not replace or invalidate an existing frozen paper');
     assert.ok(!/correct_option|explanation/.test(questionQuery), 'question query never requests answer keys');
     cbtQuestionsMissing = true;
@@ -1256,6 +1312,10 @@ test('local CBT v2 HTTP rejects bad protocol and forwards caller-bound operation
     cbtPaperProtocol = 'legacy';
     delete process.env.CBT_V2_LOCAL_REHEARSAL;
     assert.deepEqual(await paperProtocol(), { version: 1 });
+    process.env.CBT_V2_MULTI_DEVICE = '1';
+    cbtPaperProtocol = 'v2';
+    assert.deepEqual(await paperProtocol(), { version: 2, scope: 'multi-device' }, 'explicit rollout mode exposes the v2 protocol scope');
+    delete process.env.CBT_V2_MULTI_DEVICE;
     process.env.CBT_V2_LOCAL_REHEARSAL = '1';
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY = 'synthetic-publishable-key';
     assert.equal((await call(`/api/cbt/v2/attempts/${id}/state`, 'student')).status, 409, 'local state must refuse a stored legacy protocol');
@@ -1338,7 +1398,7 @@ test('local CBT v2 HTTP rejects bad protocol and forwards caller-bound operation
     cbtQuestionsMissing = false;
     cbtProtocolColumnMissing = false;
     cbtPaperQuestionIds = ['b1111111-1111-4111-8111-111111111111'];
-    for (const [name, value] of Object.entries({ NODE_ENV: previous.node, NETLIFY: previous.netlify, CBT_V2_LOCAL_REHEARSAL: previous.flag, VITE_SUPABASE_PUBLISHABLE_KEY: previous.key, VITE_SUPABASE_ANON_KEY: previous.anon, VITE_SUPABASE_URL: previous.url })) {
+    for (const [name, value] of Object.entries({ NODE_ENV: previous.node, NETLIFY: previous.netlify, CBT_V2_LOCAL_REHEARSAL: previous.flag, CBT_V2_MULTI_DEVICE: previous.multi, VITE_SUPABASE_PUBLISHABLE_KEY: previous.key, VITE_SUPABASE_ANON_KEY: previous.anon, VITE_SUPABASE_URL: previous.url })) {
       if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   }
@@ -1408,6 +1468,52 @@ test('generic bulk question imports cannot bypass the review workflow', async ()
   assert.equal(response.status,409);
   assert.match(response.body.error,/review workflow/i);
   assert.ok(!recorded.some(entry => entry.startsWith('POST exam_questions')));
+});
+
+test('generic content-manager writes cannot bypass dedicated CBT validation and publication gates', async () => {
+  recorded.length = 0;
+  const json = { 'Content-Type': 'application/json' };
+  const targets: Array<[string, string]> = [
+    ['/api/admin/content-manager/data/exam_questions', 'POST'],
+    ['/api/admin/content-manager/data/exam_questions/question-1', 'PATCH'],
+    ['/api/admin/content-manager/data/exam_questions/question-1', 'DELETE'],
+    ['/api/admin/content-manager/data/cbt_exams', 'POST'],
+    ['/api/admin/content-manager/data/cbt_exams/exam-1', 'PATCH'],
+  ];
+  for (const [path, method] of targets) {
+    const response = await call(path, 'super_admin', {
+      method,
+      headers: json,
+      body: method === 'DELETE' ? undefined : JSON.stringify({ review_status: 'approved', is_active: true }),
+    });
+    assert.equal(response.status, 403, `${method} ${path}`);
+  }
+  assert.ok(!recorded.some((entry) => /^(POST|PATCH|DELETE) (exam_questions|cbt_exams)/.test(entry)));
+});
+
+test('direct CBT question routes stage only and reset edits to needs_review', async () => {
+  const approvedBody = JSON.stringify({ ...provenanceQuestion, review_status: 'approved' });
+  recorded.length = 0;
+  const create = await call('/api/admin/cbt/exams/exam-1/questions', 'content_editor', {
+    method: 'POST', headers: jsonHeaders, body: approvedBody,
+  });
+  assert.equal(create.status, 409);
+  const update = await call('/api/admin/cbt/questions/question-1', 'content_editor', {
+    method: 'PATCH', headers: jsonHeaders, body: approvedBody,
+  });
+  assert.equal(update.status, 409);
+  assert.ok(!recorded.some((entry) => /^(POST|PATCH) exam_questions/.test(entry)));
+
+  const staged = await createQuestion('ok');
+  assert.equal(staged.response.status, 201);
+  const insert = staged.recorded.find((entry) => entry.startsWith('POST exam_questions body='));
+  assert.ok(insert);
+  assert.equal(JSON.parse(insert!.slice('POST exam_questions body='.length)).review_status, 'needs_review');
+  const edited = await updateQuestion('ok');
+  assert.equal(edited.response.status, 200);
+  const patch = edited.recorded.find((entry) => entry.startsWith('PATCH exam_questions body='));
+  assert.ok(patch);
+  assert.equal(JSON.parse(patch!.slice('PATCH exam_questions body='.length)).review_status, 'needs_review');
 });
 
 test('a student token cannot publish, delete or import through any admin route', async () => {

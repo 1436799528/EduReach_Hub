@@ -27,6 +27,8 @@ export interface TablePosture {
   authenticatedColumns?: Partial<Record<Privilege, string[]>>;
   /** Minimum number of policies expected on the table. */
   policies: number;
+  /** Defaults to true. False is reserved for closed, non-client tables with no client grants. */
+  requiresRls?: boolean;
   /** True when the browser Supabase client reads or writes the table. */
   browser: boolean;
   why: string;
@@ -627,6 +629,31 @@ export const RLS_POSTURE: TablePosture[] = [
     why: 'Daily quiz questions, copied from answer-key-bearing exam_questions, so it inherits the same closed posture as the answer key itself.',
   },
 
+  // --- server-only catalogue/quarantine data (no client privileges) --------
+  {
+    table: 'question_verification_events',
+    access: 'server-only',
+    anon: NONE,
+    authenticated: NONE,
+    policies: 0,
+    browser: false,
+    why: 'Append-only review evidence; the admin API uses service_role, while RLS and revoked client grants keep the ledger unavailable to browser roles.',
+  },
+  // These legacy subject registries are only reached through the privileged
+  // server/API path (or retained for compatibility). They have no anon or
+  // authenticated table grants. Preserve the current closed ACL posture rather
+  // than treating their lack of RLS as an accidental client exposure.
+  ...(['cbt_subject_aliases', 'cbt_subject_groups', 'course_subject_requirements', 'exam_question_orphans', 'post_utme_institution_subjects'] as const).map((table) => ({
+    table,
+    access: 'server-only' as const,
+    anon: NONE,
+    authenticated: NONE,
+    policies: 0,
+    requiresRls: false,
+    browser: false,
+    why: 'Legacy subject reference/quarantine data has RLS disabled but no client grants; all application access stays on the privileged server path.',
+  })),
+
   // --- dormant / legacy: kept, closed, no application code path ------------
   {
     table: 'cbt_answers',
@@ -785,8 +812,11 @@ export function comparePosture(actual: ActualPosture[]): Finding[] {
       findings.push({ table: expected.table, problem: 'classified but not created by any migration' });
       continue;
     }
-    if (!row.rls) {
+    if (expected.requiresRls !== false && !row.rls) {
       findings.push({ table: expected.table, problem: 'RLS is disabled' });
+    }
+    if (expected.requiresRls === false && row.rls) {
+      findings.push({ table: expected.table, problem: 'closed legacy posture changed: RLS is enabled; update the reviewed classification' });
     }
     const samePrivileges = (a: Privilege[], b: Privilege[]) =>
       a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');

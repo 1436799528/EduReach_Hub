@@ -68,3 +68,73 @@
     min-height: 44px;
   }
 }
+
+.er-cbt-instructions-intro {
+  max-width: 760px;
+  color: #475467;
+  line-height: 1.6;
+}
+
+.er-cbt-instruction-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0 24px;
+}
+
+.er-cbt-instruction-details > div {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.er-cbt-instruction-details dt {
+  color: #5e6c82;
+  font-size: 12px;
+}
+
+.er-cbt-instruction-details dd {
+  margin: 4px 0 0;
+  color: #172033;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.er-cbt-instructions-subheading {
+  margin: 20px 0 8px;
+  color: #174A3A;
+  font-size: 16px;
+}
+
+.er-cbt-instruction-list {
+  display: grid;
+  gap: 9px;
+  padding-left: 22px;
+  color: #344054;
+  line-height: 1.55;
+}
+
+.er-cbt-shortcut-guidance {
+  max-width: 820px;
+  padding: 12px 14px;
+  border-left: 3px solid #174A3A;
+  border-radius: 8px;
+  background: #f1f7f4;
+  color: #344054;
+  line-height: 1.55;
+}
+
+.er-cbt-instruction-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+@media (max-width: 600px) {
+  .er-cbt-instruction-details { grid-template-columns: 1fr; }
+  .er-cbt-instruction-actions { display: grid; grid-template-columns: 1fr; }
+}

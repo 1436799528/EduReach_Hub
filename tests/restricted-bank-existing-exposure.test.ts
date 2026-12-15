@@ -18,8 +18,8 @@ before(async () => {
       values ('${student}','bank-exposure@synthetic.test','{}'::jsonb);
     insert into public.cbt_exams(id,title,exam_body,subject,duration_minutes,is_active)
       values ('${exam}','Synthetic shared bank','WAEC','Mathematics',30,true);
-    insert into public.exam_questions(exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position)
-      select '${exam}','Mathematics','Synthetic question ' || n,'A','B','C','D','A',1,n
+    insert into public.exam_questions(exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status,answer_verification_status,question_verification_status,question_verified_by,question_verified_at,answer_verified_by,answer_verified_at)
+      select '${exam}','Mathematics','Synthetic question ' || n,'A','B','C','D','A',1,n,'approved','verified','approved_for_publication','bd333333-3333-4333-8333-333333333333',now(),'bd333333-3333-4333-8333-333333333333',now()
       from generate_series(1,5) n;
     set role authenticated;
   `);

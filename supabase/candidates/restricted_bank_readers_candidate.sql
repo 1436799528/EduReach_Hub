@@ -46,17 +46,9 @@ grant execute on function public.cbt_subject_availability(uuid) to authenticated
 revoke all on function public.plan_cbt_paper(uuid,text[],integer,jsonb) from public,anon,authenticated,service_role;
 revoke all on function public.cbt_plan_summary(uuid[]) from public,anon,authenticated,service_role;
 
-alter function public.start_cbt_attempt(uuid) rename to cbt_unchecked_start_candidate;
-revoke all on function public.cbt_unchecked_start_candidate(uuid) from public,anon,authenticated,service_role;
-create function public.start_cbt_attempt(p_exam_id uuid)
-returns table(attempt_id uuid,started_at timestamptz,expires_at timestamptz,total_questions integer)
-language plpgsql security definer set search_path='' as $$
-begin
-  if not public.cbt_bank_lock_candidate_access(p_exam_id) then raise exception 'CBT bank not available.'; end if;
-  return query select * from public.cbt_unchecked_start_candidate(p_exam_id);
-end $$;
+-- The obsolete unconfigured start cannot be retained as a restricted wrapper:
+-- it creates an all-bank attempt without the verified configured-paper path.
 revoke all on function public.start_cbt_attempt(uuid) from public,anon,authenticated,service_role;
-grant execute on function public.start_cbt_attempt(uuid) to authenticated;
 
 alter function public.start_cbt_attempt_configured(uuid,text[],integer,integer,text,text) rename to cbt_unchecked_start_configured_candidate;
 revoke all on function public.cbt_unchecked_start_configured_candidate(uuid,text[],integer,integer,text,text) from public,anon,authenticated,service_role;

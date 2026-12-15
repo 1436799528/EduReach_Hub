@@ -40,10 +40,10 @@ before(async () => {
   `);
   const values = Array.from({ length: 10 }, (_, index) => {
     const position = 700 + index;
-    return `('${EXAM}'::uuid,'Mathematics','Mathematics question ${position}','Option A','Option B','Option C','Option D','A',1,${position})`;
+    return `('${EXAM}'::uuid,'Mathematics','Mathematics question ${position}','Option A','Option B','Option C','Option D','A',1,${position},'approved','verified','approved_for_publication','55555555-5555-4555-8555-555555555555',now(),'55555555-5555-4555-8555-555555555555',now())`;
   }).join(',');
   await db.exec(
-    `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position) values ${values};`,
+    `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status,answer_verification_status,question_verification_status,question_verified_by,question_verified_at,answer_verified_by,answer_verified_at) values ${values};`,
   );
   await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [STUDENT]);
 });

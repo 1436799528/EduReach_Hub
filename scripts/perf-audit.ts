@@ -64,7 +64,10 @@ export const BUDGETS = {
   // Vite bundles the stylesheets together, so the critical path moved 213.1 ->
   // 216.0 KB. Raised 214 -> 220 KB; the entry chunk itself is unchanged at
   // 54.6 KB and still well under its own 100 KB cap.
-  criticalPathGzip: 220 * 1024,
+  // The human-assisted question review APIs add measured shared-shell overhead;
+  // current first-load path is 222.8 KB. Raise 220 -> 224 KB, retaining 1.2 KB
+  // headroom while the rendered PDF preview and its larger module stay lazy.
+  criticalPathGzip: 224 * 1024,
   // Measured 311.0 KB across 65 chunks (CBT subject-selection fix plus the
   // grouped WAEC picker). The 310 KB budget's baseline (280.9 KB across 58
   // chunks) was fully consumed by feature growth, leaving a gate that failed
@@ -147,7 +150,10 @@ export const BUDGETS = {
   // route chunks. Raised 432 -> 438 KB, the measured amount plus the usual
   // headroom so the gate stays reviewable; the critical-path cap above is
   // unchanged and still catches anything that leaks into the first load.
-  totalJsGzip: 438 * 1024,
+  // Human-assisted source review adds a lazy admin-only page viewer and review
+  // controls (443.6 KB across 83 chunks). PDF.js remains server-side; the browser
+  // receives only a PNG page preview. Raise 438 -> 450 KB, leaving 6.4 KB slack.
+  totalJsGzip: 450 * 1024,
   // Measured 49.4 KB before UI-4 and 50.2 KB after it. The interaction-state
   // pass (secondary, disabled, busy, field, navigation and status rules) is
   // +0.8 KB gzip, and at 50 KB the gate would have failed on the change that

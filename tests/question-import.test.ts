@@ -55,6 +55,20 @@ type StagedItem = {
   rawText: string | null;
   issues: string[];
   duplicateOf: string | null;
+  sourceQuestionNumber?: string;
+  paperInstruction?: string;
+  sectionHeading?: string;
+  sectionInstruction?: string;
+  questionInstruction?: string;
+  sharedPassage?: string;
+  questionType?: string;
+  marks?: number;
+  answerProvenance?: string;
+  answerVerificationStatus?: string;
+  verificationNotes?: string;
+  sourcePage?: number;
+  extractionDiagnostics?: Record<string, unknown>;
+  importDiagnostics?: Record<string, unknown>;
 };
 
 function item(index: number, overrides: Partial<StagedItem> = {}): StagedItem {
@@ -98,6 +112,36 @@ async function finish(importId: string, items: StagedItem[]) {
 
 type CommitResult = { inserted: number; duplicates: number; incomplete: number; remaining: number };
 
+async function markHumanVerified(importId: string, sourceIndex?: number): Promise<void> {
+  const actorId = randomUUID();
+  const { rows } = await db.query<{ id: string; correct_option: string; answer_verified_by: string }>(
+    `update public.question_import_items
+     set question_verification_status = 'human_verified',
+         question_verified_by = $2, question_verified_at = now(),
+         answer_verification_status = 'verified', answer_verified_by = $2, answer_verified_at = now(),
+         answer_provenance = 'HUMAN_VERIFIED'
+     where import_id = $1
+       and ($3::integer is null or source_index = $3)
+       and correct_option is not null and option_e is null
+       and btrim(option_a) <> '' and btrim(option_b) <> '' and btrim(option_c) <> '' and btrim(option_d) <> ''
+     returning id, correct_option, answer_verified_by`,
+    [importId, actorId, sourceIndex ?? null],
+  );
+  for (const row of rows) {
+    await db.query(
+      `insert into public.question_verification_events
+       (import_item_id, event_type, actor_type, actor_id, evidence, client_event_id)
+       values ($1, 'official_key_verified', 'administrator', $2, $3::jsonb, $4)`,
+      [row.id, row.answer_verified_by, JSON.stringify({
+        key_source: 'Test-only authoritative answer key',
+        key_locator: `question ${sourceIndex ?? 'batch'}`,
+        source_identity_confirmed: true,
+        answer_option: row.correct_option,
+      }), randomUUID()],
+    );
+  }
+}
+
 async function commit(importId: string): Promise<CommitResult> {
   const { rows } = await db.query<{ result: CommitResult }>(
     'select public.commit_question_import($1) as result',
@@ -130,6 +174,56 @@ test('atomic publication readiness marker is service-role only', async () => {
   assert.deepEqual(rows[0], { ready: true, anon: false, authenticated: false, service: true });
 });
 
+test('OCR provenance and reconciliation metadata persist through staging and publication', async () => {
+  const importId = await createImport({ subject: 'Physics', checksum: hash('f') });
+  await claim(importId);
+  const staged = item(1, {
+    sourceQuestionNumber: '7',
+    paperInstruction: 'Answer all questions.',
+    sectionHeading: 'Objective Test',
+    sectionInstruction: 'Choose one option.',
+    questionInstruction: 'Use g = 10 m/s².',
+    sharedPassage: 'A body moves along a straight track.',
+    questionType: 'numerical',
+    marks: 2,
+    answerProvenance: 'UNVERIFIED',
+    answerVerificationStatus: 'needs_review',
+    verificationNotes: 'Check the key against the original marking scheme.',
+    sourcePage: 4,
+    extractionDiagnostics: { ocrUsed: true, ocrConfidence: 0.71, extractionWarnings: ['Verify OCR text.'] },
+    importDiagnostics: { pagesInspected: 15, reconciliation: { questionMarkersDetected: 42, candidatesExtracted: 34 } },
+  });
+  await finish(importId, [staged]);
+  const { rows: imports } = await db.query<{ extraction_diagnostics: { pagesInspected: number } }>(
+    'select extraction_diagnostics from public.question_imports where id = $1', [importId],
+  );
+  assert.equal(imports[0].extraction_diagnostics.pagesInspected, 15);
+  const { rows: stagedRows } = await db.query<Record<string, unknown>>(
+    'select * from public.question_import_items where import_id = $1', [importId],
+  );
+  assert.equal(stagedRows[0].source_question_number, '7');
+  assert.equal(stagedRows[0].source_page, 4);
+  assert.equal(stagedRows[0].marks, 2);
+  assert.equal(stagedRows[0].answer_verification_status, 'needs_review');
+  assert.deepEqual(stagedRows[0].extraction_diagnostics, staged.extractionDiagnostics);
+  await markHumanVerified(importId);
+  await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
+  await commit(importId);
+  const { rows: bankRows } = await db.query<Record<string, unknown>>(
+    'select * from public.exam_questions where import_id = $1', [importId],
+  );
+  assert.equal(bankRows[0].section_heading, 'Objective Test');
+  assert.equal(bankRows[0].section_instruction, 'Choose one option.');
+  assert.equal(bankRows[0].source_question_number, '7');
+  assert.equal(bankRows[0].source_page, 4);
+  assert.equal(bankRows[0].marks, 2);
+  assert.equal(bankRows[0].answer_verification_status, 'verified');
+  assert.deepEqual(bankRows[0].extraction_diagnostics, staged.extractionDiagnostics);
+  // Verification evidence is append-only and retains its staging item. Remove
+  // only the temporary live row; the isolated PGlite fixture closes afterward.
+  await db.query('delete from public.exam_questions where import_id = $1', [importId]);
+});
+
 test('a queued file is claimed once, extracted into staging, and saved only after approval', async () => {
   const importId = await createImport();
   const first = await claim(importId);
@@ -157,19 +251,26 @@ test('a queued file is claimed once, extracted into staging, and saved only afte
   );
   assert.equal(beforeCommit[0].n, 0);
 
-  // Even a privileged caller cannot partially publish a malformed approved batch.
-  await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
-  await assert.rejects(() => commit(importId), /invalid or incomplete/i);
+  // Approval and publication are both blocked until question and answer checks
+  // are recorded independently. Even a privileged caller cannot bypass review.
+  await assert.rejects(
+    () => db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]),
+    /separately before publication approval|human verified/i,
+  );
+  assert.equal((await commit(importId)).inserted, 0, 'unapproved items are not published');
   const { rows: afterFailure } = await db.query<{ n: number }>('select count(*)::int as n from public.exam_questions where exam_id = $1', [examId]);
-  assert.equal(afterFailure[0].n, 0, 'the failed transaction must publish nothing');
+  assert.equal(afterFailure[0].n, 0, 'the failed approval must publish nothing');
 
-  // Correct both incomplete rows and save all approved rows together.
+  // Fill the explicitly missing answer/option, then record separate verification.
   await db.query(
     `update public.question_import_items
-     set correct_option = 'B', option_e = null
+     set correct_option = 'B', option_e = null, answer_verification_status = 'needs_review',
+         answer_verified_by = null, answer_verified_at = null
      where import_id = $1 and source_index in (2, 3)`,
     [importId],
   );
+  await markHumanVerified(importId);
+  await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
   const rest = await commit(importId);
   assert.equal(rest.inserted, 3);
   assert.equal(rest.duplicates, 0);
@@ -217,39 +318,109 @@ test('a queued file is claimed once, extracted into staging, and saved only afte
   assert.ok(paper.every((row) => row.question_text.startsWith('Question number')));
 });
 
+test('publication requires append-only official-key evidence bound to the verified answer', async () => {
+  const importId = await createImport({ checksum: hash('d') });
+  await claim(importId);
+  await finish(importId, [item(1)]);
+  const actorId = randomUUID();
+  const { rows: staged } = await db.query<{ id: string }>(
+    'select id from public.question_import_items where import_id = $1', [importId],
+  );
+  const itemId = staged[0].id;
+  await db.query(
+    `update public.question_import_items
+     set question_verification_status = 'human_verified', question_verified_by = $2, question_verified_at = now(),
+         answer_verification_status = 'verified', answer_verified_by = $2, answer_verified_at = now(),
+         answer_provenance = 'HUMAN_VERIFIED'
+     where id = $1`, [itemId, actorId],
+  );
+
+  // Merely setting `verified` plus an administrator identity is not evidence
+  // that the marked answer matches an authoritative key.
+  await assert.rejects(
+    () => db.query("update public.question_import_items set review_status = 'approved' where id = $1", [itemId]),
+    /official-key evidence/i,
+  );
+  assert.equal((await commit(importId)).inserted, 0, 'a not-approved item remains outside publication');
+
+  // Evidence for a different option cannot certify the current answer.
+  await db.query(
+    `insert into public.question_verification_events
+     (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id)
+     values ($1,'official_key_verified','administrator',$2,$3::jsonb,$4)`,
+    [itemId, actorId, JSON.stringify({ key_source: 'Published key', key_locator: 'page 1', source_identity_confirmed: true, answer_option: 'A' }), randomUUID()],
+  );
+  await assert.rejects(
+    () => db.query("update public.question_import_items set review_status = 'approved' where id = $1", [itemId]),
+    /official-key evidence/i,
+  );
+
+  await db.query(
+    `insert into public.question_verification_events
+     (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id)
+     values ($1,'official_key_verified','administrator',$2,$3::jsonb,$4)`,
+    [itemId, actorId, JSON.stringify({ key_source: 'Published key', key_locator: 'page 1', source_identity_confirmed: true, answer_option: 'B' }), randomUUID()],
+  );
+  await db.query("update public.question_import_items set review_status = 'approved' where id = $1", [itemId]);
+  assert.equal((await commit(importId)).inserted, 1);
+
+  const { rows: published } = await db.query<{ answer_verification_status: string; question_verification_status: string }>(
+    'select answer_verification_status,question_verification_status from public.exam_questions where import_id = $1', [importId],
+  );
+  assert.deepEqual(published[0], { answer_verification_status: 'verified', question_verification_status: 'approved_for_publication' });
+  await db.query(
+    `insert into public.question_verification_events
+     (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id)
+     values ($1,'held','administrator',$2,$3::jsonb,$4)`,
+    [itemId, actorId, JSON.stringify({ reason: 'Source key requires re-check.' }), randomUUID()],
+  );
+  const { rows: quarantined } = await db.query<{ review_status: string }>(
+    'select review_status from public.exam_questions where import_id=$1', [importId],
+  );
+  assert.equal(quarantined[0].review_status, 'needs_review', 'a hold event quarantines the live row');
+  const { rows: noLongerAvailable } = await db.query<{ subject: string }>(
+    `select subject from public.cbt_subject_availability($1)`, [examId],
+  );
+  assert.ok(!noLongerAvailable.some((row) => row.subject === 'Physics'), 'held published questions disappear from availability');
+  await db.query('delete from public.exam_questions where import_id=$1', [importId]);
+});
+
 test('malformed approved options fail the whole publication transaction', async () => {
   const importId = await createImport({ checksum: hash('e') });
   await claim(importId);
   await finish(importId, [item(1, { questionText: 'Distinct valid question for atomic batch?' }), item(2, { questionText: 'Question with repeated choices?', optionB: 'ONE' })]);
+  await markHumanVerified(importId);
   await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
-  await assert.rejects(() => commit(importId), /invalid or incomplete/i);
+  await assert.rejects(() => commit(importId), /verified wording.*four complete options/i);
   const { rows } = await db.query<{ n: number }>('select count(*)::int as n from public.exam_questions where import_id = $1', [importId]);
   assert.equal(rows[0].n, 0);
 });
 
-test('an exact duplicate of a bank question is skipped and marked, not added again', async () => {
+test('possible duplicate wording is warned about but retained for administrator review', async () => {
   const importId = await createImport({ checksum: hash('b') });
   await claim(importId);
   await finish(importId, [item(1, { questionText: '  QUESTION   number 1? ' })]);
+  await markHumanVerified(importId);
   await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
 
   const result = await commit(importId);
-  assert.equal(result.inserted, 0);
+  assert.equal(result.inserted, 1);
   assert.equal(result.duplicates, 1);
 
   const { rows } = await db.query<{ review_status: string; issues: string[]; question_id: string | null }>(
     'select review_status, issues, question_id from public.question_import_items where import_id = $1',
     [importId],
   );
-  assert.equal(rows[0].review_status, 'rejected');
-  assert.equal(rows[0].question_id, null);
-  assert.match(rows[0].issues.join(' '), /identical question already exists/i);
+  assert.equal(rows[0].review_status, 'imported');
+  assert.ok(rows[0].question_id);
+  assert.match(rows[0].issues.join(' '), /Potential duplicate wording retained/i);
 });
 
 test('a verified source is recorded as an official past question with its year', async () => {
   const importId = await createImport({ subject: 'Physics', checksum: hash('c'), verified: true, year: 2019 });
   await claim(importId);
   await finish(importId, [item(1, { questionText: 'A verified past question about force?' })]);
+  await markHumanVerified(importId);
   await db.query("update public.question_import_items set review_status = 'approved' where import_id = $1", [importId]);
   assert.equal((await commit(importId)).inserted, 1);
 
@@ -335,7 +506,7 @@ test('the audit trail ties saved questions to the imported paper', async () => {
      group by e.title`,
   );
   assert.equal(rows[0].exam_title, examTitle);
-  assert.equal(rows[0].n, 4);
+  assert.equal(rows[0].n, 5);
 });
 
 test('an extraction that fails on size leaves no staged rows and no bank rows', async () => {
@@ -373,4 +544,85 @@ test('an extraction that fails on size leaves no staged rows and no bank rows', 
     [examId],
   );
   assert.equal(after.rows[0].n, before.rows[0].n, 'a failed extraction must not add or remove bank questions');
+});
+
+test('verification evidence distinguishes AI work from human/key review and held questions stay blocked', async () => {
+  const importId = await createImport({ subject: 'Physics', checksum: hash('b') });
+  await claim(importId);
+  await finish(importId, [item(1, {
+    sourceQuestionNumber: '4', sourcePage: 3, answerVerificationStatus: 'needs_review',
+    extractionDiagnostics: { visualReference: false },
+  })]);
+  const { rows } = await db.query<{ id: string }>(
+    'select id from public.question_import_items where import_id=$1', [importId],
+  );
+  const itemId = rows[0].id;
+  const aiEvidence = {
+    principle: 'Conservation of mechanical energy.',
+    derivation: 'Set initial potential energy equal to final kinetic energy.',
+    formulae_calculations_units: 'H=v^2/(2g)=25/(20)=1.25 m.',
+    option_reasoning: { A: 'Matches the calculated height.', B: 'Does not match.' },
+    ambiguity: 'Assumes negligible air resistance.',
+    assumptions: 'Released from rest; g=10 m/s^2 as printed.',
+    practical_cross_check: 'Substitution gives v=sqrt(2gH)=5 m/s.',
+  };
+  await db.query(`insert into public.question_verification_events
+    (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id,created_at)
+    values ($1,'ai_solved','ai',null,$2::jsonb,$3,now()-interval '3 minutes')`, [itemId, JSON.stringify(aiEvidence), randomUUID()]);
+  await db.query(`insert into public.question_verification_events
+    (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id,created_at)
+    values ($1,'ai_cross_checked','ai',null,$2::jsonb,$3,now()-interval '2 minutes')`, [itemId, JSON.stringify({ ...aiEvidence, cross_check_method: 'substitution into kinematics', cross_check_result: 'v=5 m/s' }), randomUUID()]);
+  const { rows: beforeReview } = await db.query<{ review_status: string; answer_verification_status: string; correct_option: string | null }>(
+    'select review_status,answer_verification_status,correct_option from public.question_import_items where id=$1', [itemId],
+  );
+  assert.deepEqual(beforeReview[0], { review_status: 'pending', answer_verification_status: 'needs_review', correct_option: 'B' }, 'AI evidence does not satisfy human or official verification columns');
+
+  const admin = randomUUID();
+  await db.query(`insert into public.question_verification_events
+    (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id,created_at)
+    values ($1,'held','administrator',$2,$3::jsonb,$4,now()-interval '1 minute')`, [itemId, admin, JSON.stringify({ reason: 'No authoritative marked key; calculation is not key verification.' }), randomUUID()]);
+  await db.query(
+    `update public.question_import_items
+     set question_verification_status='human_verified',question_verified_by=$2,question_verified_at=now(),
+         answer_verification_status='verified',answer_provenance='HUMAN_VERIFIED',
+         answer_verified_by=$2,answer_verified_at=now()
+     where id=$1`, [itemId, admin],
+  );
+  // A later source check is not the human re-review needed to clear the hold.
+  await db.query(`insert into public.question_verification_events
+    (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id)
+    values ($1,'source_checked','administrator',$2,$3::jsonb,$4)`, [itemId, admin, JSON.stringify({ source_reference: 'original paper page', question_text_checked: true, options_checked: true }), randomUUID()]);
+  await assert.rejects(
+    () => db.query("update public.question_import_items set review_status='approved' where id=$1", [itemId]),
+    /subsequent human review/i,
+  );
+  const reviewer = randomUUID();
+  await db.query(`insert into public.question_verification_events
+    (import_item_id,event_type,actor_type,actor_id,evidence,client_event_id,created_at)
+    values ($1,'human_reviewed','administrator',$2,$3::jsonb,$4,now()+interval '1 minute')`, [itemId, reviewer, JSON.stringify({ review_summary: 'Independently reworked the item; official key remains unverified.' }), randomUUID()]);
+  await assert.rejects(
+    () => db.query("update public.question_import_items set review_status='approved' where id=$1", [itemId]),
+    /official-key evidence/i,
+    'a human re-review may clear a hold but cannot fabricate an authoritative marked key',
+  );
+  const { rows: events } = await db.query<{ event_type: string; actor_type: string }>(
+    'select event_type,actor_type from public.question_verification_events where import_item_id=$1 order by created_at,id', [itemId],
+  );
+  assert.deepEqual(events.map((event) => event.event_type), ['ai_solved', 'ai_cross_checked', 'held', 'source_checked', 'human_reviewed']);
+  assert.ok(events.slice(0, 2).every((event) => event.actor_type === 'ai'));
+  assert.ok(events.slice(2).every((event) => event.actor_type === 'administrator'));
+  await assert.rejects(
+    () => db.query('delete from public.question_verification_events where import_item_id=$1', [itemId]),
+    /append-only/i,
+  );
+  await assert.rejects(
+    () => db.query('truncate public.question_verification_events'),
+    /append-only/i,
+  );
+  const { rows: privileges } = await db.query<{ update: boolean; delete: boolean; truncate: boolean }>(
+    `select has_table_privilege('service_role','public.question_verification_events','UPDATE') as update,
+            has_table_privilege('service_role','public.question_verification_events','DELETE') as delete,
+            has_table_privilege('service_role','public.question_verification_events','TRUNCATE') as truncate`,
+  );
+  assert.deepEqual(privileges[0], { update: false, delete: false, truncate: false }, 'even the server role cannot rewrite or truncate the ledger');
 });

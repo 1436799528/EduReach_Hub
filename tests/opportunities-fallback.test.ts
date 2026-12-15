@@ -23,7 +23,7 @@ const ROW = {
   category: 'scholarship',
   description: 'Undergraduate support',
   link_url: 'https://example.org/apply',
-  deadline: '2026-11-30',
+  deadline: '2027-11-30',
   locations: 'Nigeria',
   is_active: true,
   created_at: '2026-10-01T00:00:00Z',

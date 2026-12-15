@@ -4,6 +4,20 @@ import { defineConfig, loadEnv } from 'vite';
 import { describeClientExposures, findClientExposures } from './scripts/client-secret-guard';
 import { clientSupabaseEnv } from './scripts/client-env-check';
 
+// These Lucide icons are consumed only by route-lazy screens in the current
+// route graph. Keep the static entry's icons out of this shared lazy chunk.
+const ROUTE_LAZY_ICONS = new Set([
+  'check', 'plus', 'upload', 'download', 'external-link', 'pencil', 'eye', 'lock',
+  'circle-question-mark', 'database', 'file-up', 'chromium', 'lock-keyhole', 'phone',
+  'camera', 'copy', 'smartphone', 'sparkles', 'globe', 'mail', 'alarm-clock', 'bookmark',
+  'key-round', 'monitor-play', 'shield', 'square-pen', 'loader-circle', 'eraser', 'flag',
+  'grid-3x3', 'send', 'sliders-horizontal', 'rotate-ccw', 'chevron-left', 'chevron-right',
+  'share-2', 'life-buoy', 'message-square-plus', 'tag', 'users', 'shield-question-mark',
+  'clipboard-list', 'badge-check', 'calendar-clock', 'map-pin', 'list-checks', 'trash-2',
+  'eye-off', 'clock-3', 'link-2', 'link-2-off', 'user-round', 'bookmark-plus', 'chevron-down',
+  'shield-alert', 'pause', 'play',
+]);
+
 export default defineConfig(({ mode }) => {
   // Hosts such as Netlify commonly hold the public project URL and anon key
   // under their unprefixed names. Vite only inlines `VITE_*`, so without this
@@ -73,12 +87,8 @@ export default defineConfig(({ mode }) => {
             if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
             if (id.includes('/node_modules/@supabase/')) return 'supabase';
             if (/\/pages\/Admin[^/]+Page\.tsx$/.test(id)) return 'admin-pages';
-            if (
-              /\/lucide-react\/dist\/esm\/icons\/(check|plus|upload|download|external-link|pencil|eye|lock)\.js$/.test(
-                id,
-              )
-            )
-              return 'shared-icons';
+            const icon = id.match(/\/lucide-react\/dist\/esm\/icons\/([^/]+)\.js$/)?.[1];
+            if (icon && ROUTE_LAZY_ICONS.has(icon)) return 'shared-icons';
           },
         },
       },

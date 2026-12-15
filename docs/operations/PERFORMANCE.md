@@ -20,22 +20,29 @@ deployed, not the source tree.
 
 | check | budget | measured | how it is measured |
 | --- | --- | --- | --- |
-| entry chunk | ≤ 100 KB gzip | **51.8 KB** | the `index` chunk: React, the router and the app shell |
-| Supabase client chunk | ≤ 60 KB gzip | **53.0 KB** | its own vendor chunk, loaded by `AuthProvider` in the shell |
-| bundle CSS | ≤ 51 KB gzip | **46.4 KB** | one stylesheet, minified |
-| critical path | ≤ 214 KB gzip | **212.6 KB** | 6 entry/vendor/CSS/transitive static chunks; lazy routes excluded |
-| all chunks | ≤ 396 KB gzip | **393.6 KB** | 72 chunks; a ceiling on the whole graph, not a first load |
+| entry chunk | ≤ 100 KB gzip | **61.2 KB** | the `index` chunk: React, the router and the app shell |
+| Supabase client chunk | ≤ 60 KB gzip | **51.5 KB** | its own vendor chunk, loaded by `AuthProvider` in the shell |
+| bundle CSS | ≤ 51 KB gzip | **49.0 KB** | global stylesheet, minified |
+| critical path | ≤ 224 KB gzip | **222.8 KB** | entry/vendor/CSS/transitive static chunks; lazy routes excluded |
+| all chunks | ≤ 450 KB gzip | **443.6 KB** | 83 chunks; a ceiling on the whole graph, not a first load |
 | largest image | ≤ 64 KB each | **41.2 KB** | `public/news/photos/graduates.jpg` |
 | raster images in the deploy | ≤ 320 KB | **310.4 KB** | 32 files under `public/` |
 | font chain | 2 preconnects, one stylesheet, `display=swap`, no `@import` | pass | head of `index.html` |
 | asset caching headers | hashed assets immutable, shell + worker `no-store` | pass | `public/_headers` |
-| image loading strategy | every raster `<img>` declares `loading` or `fetchPriority` | **0 of 16** unlabelled | source scan, with a 4-file eager allowlist and a stated reason each |
+| image loading strategy | every raster `<img>` declares `loading` or `fetchPriority` | **0 of 20** unlabelled | source scan, with a 4-file eager allowlist and a stated reason each |
 
 The two numbers that move most are **critical path** (what a first visit must
 parse before anything renders) and **all chunks** (how much of the app a student
 can eventually be made to download). Both are within ~1% of their caps, which is
 deliberate: the cap is the signal, so a new dependency that adds 40 KB cannot
 land quietly.
+
+**Human-assisted question review (2026-12-08):** the source-page viewer and its
+selection controls are lazy admin-only modules. PDF.js stays on the server; the
+browser receives a bounded PNG page preview, while the original PDF remains
+available through its existing private-source link. The measured 443.6 KB all-
+route total and 222.8 KB critical path are reflected in the caps above; the PDF
+rendering library is not shipped to students.
 
 ## 2. How the critical path got small
 
