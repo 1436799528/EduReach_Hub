@@ -133,8 +133,9 @@ test('destructive actions are confirmed and the server enforces them', () => {
   assert.match(dashboardSource, /dashboard\/results\/\$\{encodeURIComponent\(row\.id\)\}/, 'dashboard review links pass the attempt id through the authenticated results route');
 
   const api = read('src/lib/api.ts');
-  assert.match(api, /savedAttempt && savedAttempt\.status === 'submitted'/, 'result review falls back to the owner-scoped saved score');
-  assert.match(api, /Number\(stored\.score\) === Number\(savedAttempt\.score\)/, 'local answer details are only used when they agree with the saved score');
+  assert.match(api, /rpc\('get_cbt_result_review'/, 'configured result review uses the owner-scoped verified-key RPC');
+  assert.match(api, /\.eq\('user_id', user\.id\)/, 'saved-score fallback is scoped to the authenticated owner');
+  assert.doesNotMatch(api, /Number\(stored\.score\) === Number\(savedAttempt\.score\)/, 'configured accounts never disclose a browser-cached answer breakdown');
   assert.match(api, /attemptId\.startsWith\('guest-cbt-'/, 'guest scorecards can be deleted from local storage without an account');
 
   const migration = read('supabase/migrations/20261017123909_cbt_result_retention.sql');

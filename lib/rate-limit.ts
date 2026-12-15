@@ -193,6 +193,7 @@ export const RATE_LIMIT_RULES: Record<string, RateLimitRule> = {
   analyticsEvent: { name: 'analytics-event', limit: 240, windowSeconds: 60 },
   adminUpload: { name: 'admin-upload', limit: 20, windowSeconds: 600, durable: true, keyByUser: true },
   adminImport: { name: 'admin-import', limit: 10, windowSeconds: 600, durable: true, keyByUser: true },
+  adminAiSolve: { name: 'admin-ai-question-solver', limit: 100, windowSeconds: 3600, durable: true, keyByUser: true },
   // A student reporting problems is legitimate, but a script filing thousands of
   // reports would bury the triage queue. Counted per account, across instances.
   cbtReport: { name: 'cbt-report', limit: 20, windowSeconds: 600, durable: true, keyByUser: true },

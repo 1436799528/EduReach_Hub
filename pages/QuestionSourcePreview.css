@@ -1,0 +1,119 @@
+/* Source-PDF review for administrator question import. Kept local to the
+   importer so existing admin cards retain their current layout. */
+.question-source-card,
+.manual-recovery-card {
+  display: grid;
+  gap: 12px;
+}
+.question-source-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.question-source-card-header h3 { margin: 0; }
+.question-source-toolbar,
+.question-source-tools,
+.question-source-diagram-list {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.question-source-toolbar { justify-content: space-between; }
+.question-source-toolbar button,
+.question-source-tools button,
+.question-source-diagram-list button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--admin-border);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--admin-text);
+  font: inherit;
+  cursor: pointer;
+}
+.question-source-toolbar button:focus-visible,
+.question-source-tools button:focus-visible,
+.question-source-diagram-list button:focus-visible {
+  outline: 2px solid var(--er-primary);
+  outline-offset: 2px;
+}
+.question-source-tools button[aria-pressed="true"] {
+  border-color: var(--er-primary);
+  background: #eaf4ef;
+}
+.question-source-toolbar span,
+.question-source-tools span {
+  color: var(--admin-muted, #59645f);
+  font-size: .9rem;
+}
+.question-source-canvas {
+  position: relative;
+  width: min(100%, 920px);
+  margin-inline: auto;
+  overflow: auto;
+  border: 1px solid var(--admin-border);
+  background: #eef0ee;
+  touch-action: manipulation;
+}
+.question-source-canvas.is-selecting {
+  cursor: crosshair;
+  touch-action: none;
+}
+.question-source-canvas img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.question-source-canvas.is-crop {
+  overflow: hidden;
+}
+.question-source-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.question-source-region,
+.question-source-diagram-region,
+.question-source-selection {
+  position: absolute;
+  display: block;
+  box-sizing: border-box;
+}
+.question-source-region {
+  border: 2px solid #168451;
+  background: rgb(22 132 81 / 10%);
+}
+.question-source-diagram-region {
+  border: 2px dashed #8052a4;
+  background: rgb(128 82 164 / 10%);
+}
+.question-source-selection {
+  border: 2px solid #d07500;
+  background: rgb(208 117 0 / 12%);
+}
+.question-source-diagram-list span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #f4eff8;
+}
+.question-source-error,
+.question-source-loading {
+  padding: 12px;
+  border-radius: 8px;
+  background: #f5f7f5;
+}
+.source-question-meta { align-items: end; }
+.source-question-meta > button {
+  width: auto;
+  margin-bottom: 2px;
+}
+@media (max-width: 640px) {
+  .source-question-meta > button { width: 100%; }
+  .question-source-toolbar { align-items: flex-start; }
+}

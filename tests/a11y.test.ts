@@ -130,10 +130,11 @@ test('answer options on the live session page are operable from the keyboard', (
   // 1–4 and A–D answer from anywhere on the page; arrows move between questions.
   // (The page does not use roving tabindex inside the group — its documented
   // keyboard model is question-level arrows plus letter/digit selection.)
-  assert.match(source, /event\.key >= '1' && event\.key <= '4'/);
-  assert.match(source, /\^\[a-dA-D\]\$/);
-  assert.match(source, /event\.key === 'ArrowRight'/);
-  assert.match(source, /event\.key === 'ArrowLeft'/);
+  assert.match(read('src/lib/cbtShortcuts.ts'), /normalized\.charCodeAt\(0\) - 97/);
+  assert.match(read('src/lib/cbtShortcuts.ts'), /type: 'next'/);
+  assert.match(read('src/lib/cbtShortcuts.ts'), /type: 'previous'/);
+  assert.match(source, /isCbtShortcutContextSafe/);
+  assert.match(source, /shortcutsEnabled/);
 });
 
 test('failure messages that used to be silent are announced', () => {

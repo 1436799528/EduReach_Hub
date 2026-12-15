@@ -27,9 +27,9 @@ async function asUser<T>(userId: string, run: () => Promise<T>): Promise<T> {
 function insertQuestions(examId: string, subject: string, count: number, offset: number): string {
   const values = Array.from({ length: count }, (_, index) => {
     const position = offset + index;
-    return `('${examId}'::uuid,'${subject}','${subject} question ${position}','Option A','Option B','Option C','Option D','A',1,${position})`;
+    return `('${examId}'::uuid,'${subject}','${subject} question ${position}','Option A','Option B','Option C','Option D','A',1,${position},'approved','verified','approved_for_publication','55555555-5555-4555-8555-555555555555',now(),'55555555-5555-4555-8555-555555555555',now())`;
   }).join(',');
-  return `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position) values ${values};`;
+  return `insert into public.exam_questions (exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,review_status,answer_verification_status,question_verification_status,question_verified_by,question_verified_at,answer_verified_by,answer_verified_at) values ${values};`;
 }
 
 before(async () => {
@@ -70,6 +70,46 @@ test('subject availability comes from the real bank, not a static catalogue', as
   const bySubject = Object.fromEntries(rows.map((row) => [row.subject, row.question_count]));
   assert.deepEqual(bySubject, { 'Chemistry': 10, 'Mathematics': 25, 'Physics': 8, 'Use of English': 30 });
   assert.equal(rows.length, 4, 'only subjects that actually have questions are offered');
+});
+
+test('held, rejected, pending, unpublished and answer-evidence-deficient rows stay out of readers and new papers', async () => {
+  const ineligible = [
+    ['90000000-0000-4000-8000-000000000001', 'rejected', 'verified', 'approved_for_publication'],
+    ['90000000-0000-4000-8000-000000000002', 'needs_review', 'verified', 'needs_correction'],
+    ['90000000-0000-4000-8000-000000000003', 'needs_review', 'verified', 'human_verified'],
+    ['90000000-0000-4000-8000-000000000004', 'needs_review', 'needs_review', 'approved_for_publication'],
+  ] as const;
+  for (const [id, review, answerStatus, questionStatus] of ineligible) {
+    await db.query(`insert into public.exam_questions(
+      id,exam_id,subject,question_text,option_a,option_b,option_c,option_d,correct_option,marks,position,
+      review_status,answer_verification_status,question_verification_status,
+      question_verified_by,question_verified_at,answer_verified_by,answer_verified_at
+    ) values($1,$2,'Physics','Ineligible synthetic question '||$3,'A','B','C','D','A',1,$4,$5,$6,$7,$8,now(),$8,now())`,
+      [id, WAEC, id.slice(-1), 900 + Number(id.slice(-1)), review, answerStatus, questionStatus,
+        '55555555-5555-4555-8555-555555555555']);
+  }
+  const { rows: served } = await db.query<{ question_id: string }>(
+    `select question_id from public.get_cbt_questions_for_subjects($1,array['Physics'])`, [WAEC],
+  );
+  assert.equal(served.length, 8, 'the existing approved verified Physics questions remain, ineligible additions are hidden');
+  const { rows: planned } = await db.query<{ ids: string[] }>(
+    `select public.plan_cbt_paper($1,array['Physics'],100) as ids`, [WAEC],
+  );
+  assert.equal(planned[0].ids.length, 8);
+  assert.ok(ineligible.every(([id]) => !planned[0].ids.includes(id)), 'no ineligible ID enters a new plan');
+
+  const attemptId = await asUser(STUDENT, async () => (await db.query<any>(
+    `select * from public.start_cbt_attempt_configured($1,array['Physics'],5,30,'practice',null)`, [WAEC],
+  )).rows[0].attempt_id);
+  const frozen = await db.query<{ question_ids: string[] }>('select question_ids from public.cbt_attempts where id=$1', [attemptId]);
+  assert.equal(frozen.rows[0].question_ids.length, 5);
+  await db.query("update public.exam_questions set review_status='rejected' where id=$1", [frozen.rows[0].question_ids[0]]);
+  await assert.rejects(
+    () => asUser(STUDENT, async () => db.query('select * from public.get_cbt_attempt_paper($1)', [attemptId])),
+    /paper requires review.*no longer eligible/i,
+    'a resumed frozen paper must not serve a question after it becomes ineligible',
+  );
+  await db.query("update public.exam_questions set review_status='approved' where id=$1", [frozen.rows[0].question_ids[0]]);
 });
 
 test('planning respects the requested size and per-subject capacity', async () => {

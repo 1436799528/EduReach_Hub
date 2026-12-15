@@ -220,14 +220,14 @@ export function SubjectCatalogueAuditPanel() {
           <table className="admin-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr>
-                <th align="left">Exam</th>
-                <th align="left">Group</th>
-                <th align="left">Subject</th>
-                <th align="left">Approved</th>
-                <th align="left">Active</th>
-                <th align="right">Questions</th>
-                <th align="left">Status</th>
-                <th align="left">Aliases</th>
+                <th scope="col" align="left">Exam</th>
+                <th scope="col" align="left">Group</th>
+                <th scope="col" align="left">Subject</th>
+                <th scope="col" align="left">Approved</th>
+                <th scope="col" align="left">Active</th>
+                <th scope="col" align="right">Questions</th>
+                <th scope="col" align="left">Status</th>
+                <th scope="col" align="left">Aliases</th>
               </tr>
             </thead>
             <tbody>

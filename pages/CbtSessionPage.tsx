@@ -11,8 +11,8 @@ import WaveLoader from '../src/components/WaveLoader';
 import { useAuth } from '../src/lib/auth';
 import { usePendingPhase } from '../src/lib/usePendingPhase';
 import {
-  abandonConfiguredCbt, CbtProtocolUnavailableError, fetchCbtAttemptPaper, fetchCbtV2State, fetchServerClock, saveConfiguredCbtDraft, submitConfiguredCbt, trackEvent,
-  type CbtAttemptPayload, type CbtQuestionPayload,
+  abandonConfiguredCbt, CbtProtocolUnavailableError, fetchCbtAttemptPaper, fetchCbtQuestionFigure, fetchCbtV2State, fetchServerClock, saveConfiguredCbtDraft, submitConfiguredCbt, trackEvent,
+  type CbtAttemptPayload, type CbtQuestionFigure, type CbtQuestionPayload,
 } from '../src/lib/api';
 import { computeCbtCountdown, formatClock, serverOffsetMsFrom } from '../src/lib/cbtCountdown';
 import { backoffDelayMs, DEFAULT_WRITE_BACKOFF } from '../src/lib/retryPolicy';
@@ -29,6 +29,7 @@ import {
 } from '../src/lib/cbtRecoveryJournal';
 import { compareCbtDrafts, type CbtDifference } from '../src/lib/cbtReconciliation';
 import { CBT_UUID } from '../src/lib/cbtProtocolValidation';
+import { isCbtShortcutContextSafe, resolveCbtShortcut } from '../src/lib/cbtShortcuts';
 import './CbtSessionPage.css';
 
 /**
@@ -72,6 +73,30 @@ function handleSubjectTabKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   tabs[next].focus();
   tabs[next].click();
+}
+
+function CbtFigure({ figure, index }: { figure: CbtQuestionFigure; index: number }) {
+  const [src, setSrc] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let objectUrl = '';
+    setSrc(''); setFailed(false);
+    void fetchCbtQuestionFigure(figure.url).then((blob) => {
+      if (!active) return;
+      objectUrl = URL.createObjectURL(blob);
+      setSrc(objectUrl);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [figure.url]);
+  const fallbackAlt = figure.altText?.trim() || 'Question figure; accessible description unavailable';
+  return <figure className="er-exam-figure">
+    {failed ? <p role="status">This figure could not be loaded. Continue only if you can answer from the available question text.</p> : src ? <>
+      <img src={src} alt={fallbackAlt} loading="lazy" decoding="async" />
+      {figure.caption && <figcaption>{figure.caption}</figcaption>}
+      <details className="er-exam-figure-zoom"><summary>Open larger figure view</summary><img src={src} alt={fallbackAlt} loading="lazy" decoding="async" /></details>
+    </> : <p role="status">Loading figure {index + 1}…</p>}
+  </figure>;
 }
 
 function readPending(attemptId: string, accountId?: string | null): Record<number, number> | null {
@@ -167,6 +192,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
   const [closed, setClosed] = useState<'expired' | 'submitted' | 'cancelled' | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [shortcutsEnabled, setShortcutsEnabled] = useState(() => { try { return localStorage.getItem('edureach-cbt-shortcuts-enabled') !== 'false'; } catch { return true; } });
   const [confirmKind, setConfirmKind] = useState<'submit' | 'end' | 'unanswered' | null>(null);
 
   const submitDialog = useRef<HTMLDialogElement | null>(null);
@@ -602,10 +628,11 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
   }, [flush]);
 
   const subjectPlan = attempt?.plan || [];
+  const visibleMarks = v2Paper ? writer.reviewMarks : marked;
   // Count only questions on this paper so stale local draft keys cannot inflate progress.
   const answeredCount = questions.filter((item) => visibleAnswers[item.position] !== undefined).length;
-  const markedCount = questions.filter((item) => Boolean(marked[item.position])).length;
-  const answeredAndMarkedCount = questions.filter((item) => visibleAnswers[item.position] !== undefined && Boolean(marked[item.position])).length;
+  const markedCount = questions.filter((item) => Boolean(visibleMarks[item.position])).length;
+  const answeredAndMarkedCount = questions.filter((item) => visibleAnswers[item.position] !== undefined && Boolean(visibleMarks[item.position])).length;
 
   const submit = useCallback(async (reason: 'manual' | 'timer') => {
     if (submitting) return;
@@ -811,28 +838,38 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
   }, [answers, attempt, queueSave, questions.length]);
 
   const toggleMark = useCallback((position: number) => {
+    if (v2Paper) {
+      const question = questions.find((item) => item.position === position);
+      if (!question || writer.phase !== 'active' || writer.busy || writer.rows.some((row) => ['pending', 'conflicted', 'closed'].includes(row.status)) || (timed && remainingSeconds <= 0)) return;
+      void writer.markForReview(question, !writer.reviewMarks[position]);
+      return;
+    }
     setMarked((current) => {
       const next = { ...current, [position]: !current[position] };
       writeFlags(attemptId, next);
       return next;
     });
-  }, [attemptId]);
+  }, [attemptId, questions, remainingSeconds, timed, v2Paper, writer]);
 
-  // Keyboard: 1–4 / A–D choose, arrows move, M marks. Never while a dialog is open.
+  // Shortcuts are optional; when enabled, mappings are A–D=answer, N/P=next/previous,
+  // R=review mark, S=submit confirmation and Y=calculator (when server-permitted).
   useEffect(() => {
-    if (confirmKind || loading || loadError || !attempt || !questions[index]) return;
+    if (!shortcutsEnabled || confirmKind || calcOpen || paletteOpen || loading || loadError || !attempt || !questions[index]) return;
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      if (event.key >= '1' && event.key <= '4') choose(Number(event.key) - 1);
-      else if (/^[a-dA-D]$/.test(event.key)) choose(event.key.toUpperCase().charCodeAt(0) - 65);
-      else if (event.key === 'ArrowRight') goTo(index + 1);
-      else if (event.key === 'ArrowLeft') goTo(index - 1);
-      else if (event.key.toLowerCase() === 'm') toggleMark(questions[index].position);
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (!isCbtShortcutContextSafe(target, event)) return;
+      const action = resolveCbtShortcut(event.key, attempt.calculatorAllowed);
+      if (!action) return;
+      if (action.type === 'answer') choose(action.option);
+      else if (action.type === 'next') goTo(index + 1);
+      else if (action.type === 'previous') goTo(index - 1);
+      else if (action.type === 'review') toggleMark(questions[index].position);
+      else if (action.type === 'submit') setConfirmKind('submit');
+      else if (action.type === 'calculator') setCalcOpen(true);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [attempt, choose, confirmKind, goTo, index, loadError, loading, questions, toggleMark]);
+  }, [attempt, calcOpen, choose, confirmKind, goTo, index, loadError, loading, paletteOpen, questions, shortcutsEnabled, toggleMark]);
 
   const unansweredDialog = useRef<HTMLDialogElement | null>(null);
 
@@ -939,7 +976,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
 
   const question = questions[index];
   const selected = visibleAnswers[question?.position];
-  const isMarked = Boolean(marked[question?.position]);
+  const isMarked = Boolean(visibleMarks[question?.position]);
   const timeAlmostUp = countdown.timeAlmostUp;
   const progressPercent = countdown.progressPercent;
   const isLastQuestion = index === questions.length - 1;
@@ -999,8 +1036,8 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           {/* Threshold announcements only; the ticking clock itself stays silent. */}
           <span className="er-visually-hidden" role="status">{clockNotice}</span>
 
-          <button type="button" className="er-exam-tool" onClick={() => setCalcOpen(true)} aria-label="Open calculator">
-            <Calculator size={15} /> <span className="er-exam-tool-label">Calculator</span>
+          <button type="button" className="er-exam-tool" onClick={() => attempt.calculatorAllowed && setCalcOpen(true)} disabled={!attempt.calculatorAllowed} aria-label={attempt.calculatorAllowed ? 'Open permitted calculator' : 'Calculator unavailable for this examination'} title={attempt.calculatorAllowed ? 'Calculator permitted by examination settings' : 'Calculator not permitted by examination settings'}>
+            <Calculator size={15} /> <span className="er-exam-tool-label">{attempt.calculatorAllowed ? 'Calculator' : 'Calculator unavailable'}</span>
           </button>
           <button type="button" className="er-exam-tool" onClick={() => setPaletteOpen((current) => !current)} aria-expanded={paletteOpen} aria-controls="er-exam-question-navigator" aria-label="Toggle question navigator">
             <Grid3X3 size={15} /> <span className="er-exam-tool-label">Questions</span>
@@ -1027,7 +1064,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
         )}
         {v2Paper && <section aria-label="Writing session and recovery" className="hub-form-error">
           <p role="status">{writer.phase === 'loading' ? 'Confirming writing session…' : writer.phase === 'active' ? 'Writing session confirmed by the server.' : 'Writing is paused.'} {writer.message}</p>
-          <p>Submit when the writing session is confirmed and every answer is saved. Ending this attempt without submitting is unavailable. Work on another disconnected device cannot be discovered here.</p>
+          <p>Submit when the writing session is confirmed and every answer is saved. Ending this attempt without submitting is unavailable. Another device’s offline journal cannot be discovered automatically: export it there first, then take over here and import the recovery file for review. Exporting never deletes the old device’s pending answers.</p>
           {writer.phase !== 'active' && writer.hasSnapshot && <section aria-label="Read-only recovery preview">
             <h2>Read-only recovery preview</h2>
             <p>These are the last confirmed server answers, not confirmation that pending local work is saved. Review unsaved answers separately below.</p>
@@ -1036,6 +1073,30 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           {timed && remainingSeconds <= 0 && <p>Time has expired; no further answers can be entered. Pending work remains in this browser.</p>}
           {writer.phase !== 'expired' && <button type="button" className="hub-outline-btn" disabled={writer.busy || writer.phase === 'loading'} onClick={() => { if (window.confirm('Take over writing on this tab? Any other active writer will be revoked. Unsaved work on other devices must be reviewed separately.')) void writer.takeover(); }}>Take over writing</button>}
           {(writer.phase === 'error' || (writer.phase === 'active' && writer.rows.some(row => row.status === 'pending'))) && <button type="button" className="hub-outline-btn" disabled={writer.busy} onClick={() => writer.phase === 'error' ? void load() : void writer.retry()}>Retry connection</button>}
+          {writer.rows.some(row => row.status === 'pending') && <button type="button" className="hub-outline-btn" disabled={writer.busy} onClick={() => void writer.exportRecovery().then(packet => {
+            const blob = new Blob([JSON.stringify(packet, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob); const link = document.createElement('a');
+            link.href = url; link.download = `edureach-cbt-recovery-${attempt.id}.json`; link.click(); URL.revokeObjectURL(url);
+          }).catch(() => setActionError('The recovery file could not be created. Pending answers remain on this device.'))}>Export device-only pending answers</button>}
+          <label>Import a recovery file from another device <input type="file" accept="application/json,.json" disabled={writer.busy || writer.phase !== 'active'} onChange={event => {
+            const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+            if (!file) return;
+            void file.text().then(text => writer.importRecovery(text)).catch(() => setActionError('Recovery file could not be reviewed. Keep the file and the original device journal unchanged.'));
+          }} /></label>
+          {writer.recovery.map(item => {
+            const question = questions[item.position - 1];
+            const label = (value: number | null) => value === null ? 'No answer' : question?.options[value] ?? 'Unavailable';
+            const exact = item.reviewedRevision === item.expectedRevision && item.serverAnswer === item.baseAnswer;
+            return <div key={item.sourceOperationKey}>
+              <p>Recovery item for question {item.position}: device-only answer {label(item.selected)}; its original saved base was {label(item.baseAnswer)} at revision {item.expectedRevision}. Current server answer is {label(item.serverAnswer)} at revision {item.reviewedRevision}. {item.alreadyRecovered ? 'This source operation was already recovered on this device.' : exact ? 'The operation identity and base version still match.' : 'The version or saved answer changed; recovery must be applied as a new answer after review.'}</p>
+              {!item.alreadyRecovered && <button type="button" className="hub-outline-btn" disabled={writer.busy || writer.phase !== 'active'} onClick={() => {
+                if (exact) void writer.applyRecovery(item.sourceOperationKey, false);
+                else if (window.confirm(`Apply this device-only answer over the currently confirmed answer for question ${item.position}? This creates a new versioned operation and does not change the exam deadline.`)) void writer.applyRecovery(item.sourceOperationKey, true);
+              }}>{exact ? 'Recover this pending operation' : 'Apply as a new answer'}</button>}
+              {item.alreadyRecovered && <button type="button" className="hub-outline-btn" onClick={() => writer.clearRecovery()}>Close recovery review</button>}
+            </div>;
+          })}
+          {writer.recovery.length > 0 && <button type="button" className="hub-outline-btn" disabled={writer.busy} onClick={() => writer.clearRecovery()}>Close recovery review</button>}
           {writer.rows.filter(row => row.status === 'pending' || row.status === 'conflicted' || row.status === 'closed').map(row => {
             const item = questions[row.position - 1];
             const label = (value: number | null) => value === null ? 'No answer' : item?.options[value] ?? 'Unavailable';
@@ -1117,6 +1178,12 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           </div>
 
           <article className="er-exam-question">
+            <div className="er-exam-shortcut-help" aria-label="Keyboard shortcut instructions">
+              <label><input type="checkbox" checked={shortcutsEnabled} onChange={(event) => { setShortcutsEnabled(event.target.checked); try { localStorage.setItem('edureach-cbt-shortcuts-enabled', String(event.target.checked)); } catch { /* preference is page-local */ } }} /> Enable keyboard shortcuts</label>
+              {shortcutsEnabled && <span>A–D answer · N/P next or previous · R mark for review · S open submit confirmation · Y calculator only when permitted. Shortcuts pause in fields, dialogs, and interactive controls.</span>}
+            </div>
+            {question?.sharedPassage && <section className="er-exam-shared-passage" aria-label="Shared reading passage"><h2>Reading passage</h2><p>{question.sharedPassage}</p></section>}
+            {question?.figures?.map((figure, figureIndex) => <CbtFigure key={`${question.id}-figure-${figureIndex}`} figure={figure} index={figureIndex} />)}
             <h1>{question?.text}</h1>
             <div className="er-exam-options" role="radiogroup" aria-label="Answer options">
               {question?.options.map((option, optionIndex) => {
@@ -1157,6 +1224,8 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
               className={isMarked ? 'er-exam-mark is-on' : 'er-exam-mark'}
               aria-pressed={isMarked}
               onClick={() => toggleMark(question.position)}
+              disabled={Boolean(v2Paper && (writer.phase !== 'active' || writer.busy || writer.rows.some((row) => ['pending', 'conflicted', 'closed'].includes(row.status)))) || Boolean(timed && remainingSeconds <= 0)}
+              title={v2Paper ? 'Review markers are saved with the active server writing session.' : 'Review marker is saved in this browser for legacy sessions.'}
             >
               <Flag size={15} /> {isMarked ? 'Marked for review' : 'Mark for review'}
             </button>
@@ -1196,7 +1265,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
                   {list.map((item) => {
                     const position = item.position;
                     const isAnswered = visibleAnswers[position] !== undefined;
-                    const isMarkedItem = Boolean(marked[position]);
+                    const isMarkedItem = Boolean(visibleMarks[position]);
                     const isCurrent = item.position === question?.position;
                     const classes = ['er-exam-palette-cell'];
                     if (isAnswered) classes.push('is-answered');

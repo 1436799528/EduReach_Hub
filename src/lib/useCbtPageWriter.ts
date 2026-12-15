@@ -1,18 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchCbtV2State, openCbtV2WritingSession, sendCbtV2Operation, type CbtQuestionPayload, type CbtV2Snapshot } from './api';
+import { fetchCbtV2State, openCbtV2WritingSession, sendCbtV2Operation, sendCbtV2ReviewMark, type CbtQuestionPayload, type CbtV2Snapshot } from './api';
 import { CbtAnswerQueue, CbtWritingSessionRevokedError, IndexedDbAnswerJournal, projectCbtJournal, validateCbtJournalPaper, type AnswerOperation, type CbtWritingSessionRequest, type QueueAnswer, type QueueTransport } from './cbtAnswerQueue';
-import { CBT_UUID } from './cbtProtocolValidation';
+import { CBT_UUID, validCbtV2Revision } from './cbtProtocolValidation';
+import { createCbtRecoveryPackage, parseCbtRecoveryPackage, type CbtRecoveryItem, type CbtRecoveryPackage } from './cbtCrossDeviceRecovery';
 
 type Lease = { sessionId: string; sessionGeneration: number };
+type RecoveryPreview = CbtRecoveryItem & { serverAnswer: number | null; reviewedRevision: number; alreadyRecovered: boolean };
 type Phase = 'loading' | 'active' | 'takeover' | 'revoked' | 'expired' | 'submitted' | 'error';
-type View = { phase: Phase; answers: Record<number, number>; rows: AnswerOperation[]; busy: boolean; message: string; hasSnapshot: boolean };
-const initial: View = { phase: 'loading', answers: {}, rows: [], busy: false, message: '', hasSnapshot: false };
+type View = { phase: Phase; answers: Record<number, number>; reviewMarks: Record<number, true>; rows: AnswerOperation[]; busy: boolean; message: string; hasSnapshot: boolean; recovery: RecoveryPreview[] };
+const initial: View = { phase: 'loading', answers: {}, reviewMarks: {}, rows: [], busy: false, message: '', hasSnapshot: false, recovery: [] };
+function recoveryDeadlineOpen(state: CbtV2Snapshot): boolean {
+  if (state.expiresAt == null) return false;
+  const deadline = Date.parse(state.expiresAt);
+  const now = state.serverTime ? Date.parse(state.serverTime) : Date.now();
+  return Number.isFinite(deadline) && Number.isFinite(now) && deadline - now > 500;
+}
 export type CbtFinalizeResult = {
   outcome: 'submitted' | 'replayed' | 'already_submitted' | 'conflict' | 'expired' | 'closed' | 'unavailable' | 'error';
   message: string;
   result?: Record<string, unknown>;
 };
-type Controller = { choose: (question: CbtQuestionPayload, selected: QueueAnswer) => Promise<void>; takeover: () => Promise<void>; retry: () => Promise<void>; review: (key: string) => Promise<void>; resolve: (row: AnswerOperation, choice: 'local' | 'server') => Promise<void>; finalize: () => Promise<CbtFinalizeResult> };
+type Controller = { choose: (question: CbtQuestionPayload, selected: QueueAnswer) => Promise<void>; markForReview: (question: CbtQuestionPayload, marked: boolean) => Promise<void>; takeover: () => Promise<void>; retry: () => Promise<void>; review: (key: string) => Promise<void>; resolve: (row: AnswerOperation, choice: 'local' | 'server') => Promise<void>; exportRecovery: () => Promise<CbtRecoveryPackage>; importRecovery: (raw: string) => Promise<void>; applyRecovery: (sourceOperationKey: string, allowRebase: boolean) => Promise<void>; clearRecovery: () => void; finalize: () => Promise<CbtFinalizeResult> };
 
 /** Page orchestration only: all durable operations remain in the existing journal. */
 export function useCbtPageWriter(accountId: string | undefined, attemptId: string, paper: CbtQuestionPayload[] | null) {
@@ -27,7 +35,7 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: CbtWritingSessionRequest | null = null, lease: Lease | null = null;
     let snapshot: CbtV2Snapshot | null = null, rows: AnswerOperation[] = [], phase: Phase = 'loading', message = '';
-    let hasSnapshot = false;
+    let hasSnapshot = false, recovery: RecoveryPreview[] = [];
     let journal: IndexedDbAnswerJournal, tabId = '', releaseTab: (() => void) | undefined;
     const reserveTab = async () => {
       if (!navigator.locks) throw new Error('CBT cross-tab coordination is unavailable.');
@@ -60,7 +68,9 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
           snapshot && row.expectedRevision === snapshot.revision && row.baseAnswer === (snapshot.answers[String(row.position)] ?? null)) {
         if (row.selected === null) delete answers[row.position]; else answers[row.position] = row.selected;
       }
-      setView({ phase, answers, rows, busy, message, hasSnapshot });
+      const reviewMarks: Record<number, true> = {};
+      for (const [position, value] of Object.entries(snapshot?.reviewMarks || {})) if (value === true) reviewMarks[Number(position)] = true;
+      setView({ phase, answers, reviewMarks, rows, busy, message, hasSnapshot, recovery });
     };
     const refresh = async () => {
       current(); const next = await fetchCbtV2State(scope.attemptId); current();
@@ -86,7 +96,7 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
         current();
         if (lease !== used) throw new CbtWritingSessionRevokedError();
         if (response.answers && response.revision !== undefined && response.status && snapshot) {
-          const state = { protocol: 2 as const, revision: response.revision, answers: response.answers, status: response.status, questionIds: snapshot.questionIds };
+          const state = { protocol: 2 as const, revision: response.revision, answers: response.answers, reviewMarks: snapshot.reviewMarks || {}, status: response.status, questionIds: snapshot.questionIds, expiresAt: snapshot.expiresAt, serverTime: snapshot.serverTime };
           validateCbtJournalPaper(state, paper, []);
           if (response.revision < snapshot.revision) throw new Error('CBT server revision went backwards.');
           snapshot = state;
@@ -182,6 +192,80 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
       }
     };
     controller.current = {
+      exportRecovery: async () => {
+        current();
+        if (!snapshot) throw new Error('The server-confirmed paper is not available for recovery export.');
+        return createCbtRecoveryPackage(scope, snapshot.questionIds, await journal.list(scope));
+      },
+      importRecovery: async raw => run(async () => {
+        current();
+        if (phase !== 'active' || !lease || !snapshot) throw new Error('Take over this attempt before reviewing a recovery file.');
+        const state = await fetchCbtV2State(scope.attemptId); current();
+        validateCbtJournalPaper(state, paper, []);
+        if (!recoveryDeadlineOpen(state)) throw new Error('The server deadline has passed or is too close to safely recover answers. The export remains unchanged.');
+        const packet = parseCbtRecoveryPackage(raw, scope, state.questionIds);
+        const existing = await journal.list(scope); current();
+        validateCbtJournalPaper(state, paper, existing);
+        const recovered = new Set(existing.flatMap(row => [row.operationKey, row.recoveredFrom].filter((value): value is string => Boolean(value))));
+        recovery = packet.operations.map(item => ({ ...item, serverAnswer: state.answers[String(item.position)] ?? null,
+          reviewedRevision: state.revision, alreadyRecovered: recovered.has(item.sourceOperationKey) }));
+        snapshot = state;
+        message = 'Recovery file is a device-only copy. Review each answer against the current server answer before applying it.';
+        publish();
+      }),
+      applyRecovery: async (sourceOperationKey, allowRebase) => run(async () => {
+        current();
+        if (phase !== 'active' || !lease || !snapshot) throw new Error('The active writing lease is required to recover answers.');
+        const key = sourceOperationKey.toLowerCase();
+        const candidate = recovery.find(row => row.sourceOperationKey === key);
+        if (!candidate) throw new Error('This recovery item is no longer available.');
+        if (candidate.alreadyRecovered) {
+          recovery = recovery.filter(row => row.sourceOperationKey !== key);
+          message = 'This device already recorded that recovery item; nothing was submitted twice.';
+          publish();
+          return;
+        }
+        const state = await fetchCbtV2State(scope.attemptId); current();
+        validateCbtJournalPaper(state, paper, []);
+        if (!recoveryDeadlineOpen(state)) throw new Error('The original server deadline has passed; this pending answer cannot be recovered into the attempt. Keep the export for review.');
+        const serverAnswer = state.answers[String(candidate.position)] ?? null;
+        if (state.revision !== candidate.reviewedRevision || serverAnswer !== candidate.serverAnswer) {
+          recovery = recovery.map(row => row.sourceOperationKey === key
+            ? { ...row, reviewedRevision: state.revision, serverAnswer, alreadyRecovered: false }
+            : row);
+          snapshot = state;
+          message = 'The server changed after this recovery preview. Review the updated saved answer, then choose again.';
+          publish();
+          return;
+        }
+        if (serverAnswer === candidate.selected) {
+          recovery = recovery.filter(row => row.sourceOperationKey !== key);
+          message = 'The pending answer already matches the server-confirmed answer; no new write was sent.';
+          publish();
+          return;
+        }
+        const exactRetry = state.revision === candidate.expectedRevision && serverAnswer === candidate.baseAnswer;
+        if (!exactRetry && !allowRebase) {
+          message = 'This recovery item is based on an older server version or a different saved answer. Compare the displayed values; use “Apply as a new answer” only if you intend to replace the current answer.';
+          publish();
+          return;
+        }
+        const used = lease;
+        const added = await queue.enqueue(candidate.questionId, candidate.position, candidate.selected,
+          serverAnswer, state.revision, used,
+          exactRetry ? undefined : candidate.sourceOperationKey,
+          exactRetry ? candidate.sourceOperationKey : undefined);
+        current();
+        if (lease !== used) throw new CbtWritingSessionRevokedError();
+        recovery = recovery.filter(row => row.sourceOperationKey !== key);
+        message = exactRetry
+          ? 'Original operation identity restored; server acknowledgement is still pending.'
+          : 'Recovery applied as a new operation after review; server acknowledgement is still pending.';
+        await refresh();
+        if (lease === used && phase === 'active') { busy = false; await drain(); }
+        else { void added; }
+      }),
+      clearRecovery: () => { current(); recovery = []; message = ''; publish(); },
       finalize: async () => {
         current();
         if (busy) return { outcome: 'error', message: 'Another action is still finishing. Wait for it to complete.' };
@@ -251,6 +335,64 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
           }
         }
       },
+      markForReview: async (question, marked) => run(async () => {
+        current();
+        if (phase !== 'active' || !lease || !snapshot) throw new Error('The active writing session is required to save a review marker.');
+        const storageKey = `edureach-cbt-review-op:${scope.accountId}:${scope.attemptId}:${question.position}`;
+        const readPending = (): { operationKey: string; questionId: string; marked: boolean; expectedRevision: number } | null => {
+          try {
+            const value = JSON.parse(localStorage.getItem(storageKey) || 'null');
+            if (value && typeof value === 'object' && CBT_UUID.test(value.operationKey) && CBT_UUID.test(value.questionId) &&
+                typeof value.marked === 'boolean' && validCbtV2Revision(value.expectedRevision)) return value;
+          } catch { /* invalid local recovery data is never submitted */ }
+          return null;
+        };
+        const sendPending = async (pending: NonNullable<ReturnType<typeof readPending>>) => {
+          const used = lease;
+          if (!used) throw new CbtWritingSessionRevokedError();
+          const response = await sendCbtV2ReviewMark(scope.attemptId, {
+            ...pending, sessionId: used.sessionId, sessionGeneration: used.sessionGeneration,
+          });
+          current();
+          if (lease !== used) throw new CbtWritingSessionRevokedError();
+          if (response.outcome === 'accepted' || response.outcome === 'replayed') {
+            if (snapshot && response.revision < snapshot.revision) throw new Error('Review state revision moved backwards.');
+            try { localStorage.removeItem(storageKey); } catch { /* server state remains authoritative */ }
+            snapshot = { ...snapshot!, reviewMarks: response.reviewMarks };
+            return true;
+          }
+          if (response.outcome === 'conflict') {
+            try { localStorage.removeItem(storageKey); } catch { /* retain server authority */ }
+            return false;
+          }
+          if (response.outcome === 'expired') { stop('expired', 'This attempt has expired. The review marker was not confirmed.'); return false; }
+          stop('revoked', 'This attempt is closed. The review marker was not confirmed.');
+          return false;
+        };
+        let state = await fetchCbtV2State(scope.attemptId); current();
+        validateCbtJournalPaper(state, paper, []);
+        snapshot = state;
+        const pending = readPending();
+        if (pending) {
+          const resolved = await sendPending(pending);
+          if (phase !== 'active') return;
+          state = await fetchCbtV2State(scope.attemptId); current();
+          validateCbtJournalPaper(state, paper, []);
+          snapshot = state;
+          if (!resolved && pending.questionId.toLowerCase() === question.id.toLowerCase() && pending.marked !== marked)
+            message = 'A previous review action conflicted with newer server state. Review the marker before changing it again.';
+        }
+        if ((state.reviewMarks?.[String(question.position)] === true) === marked) { await refresh(); return; }
+        const operation = { operationKey: crypto.randomUUID(), questionId: question.id, marked, expectedRevision: state.revision };
+        try { localStorage.setItem(storageKey, JSON.stringify(operation)); }
+        catch { throw new Error('Browser storage is unavailable; the review action was not sent.'); }
+        const accepted = await sendPending(operation);
+        current();
+        if (!accepted && phase === 'active') {
+          await refresh();
+          message = 'The server changed while saving this marker. It was not silently overwritten.';
+        } else if (accepted) await refresh();
+      }),
       choose: async (question, selected) => {
         current();
         if (phase !== 'active' || !lease || !snapshot) return;
@@ -300,5 +442,5 @@ export function useCbtPageWriter(accountId: string | undefined, attemptId: strin
     })();
     return () => { alive = false; controller.current = null; releaseTab?.(); if (timer) clearTimeout(timer); channel?.close(); window.removeEventListener('online', online); if (journal!) void journal.close().catch(() => {}); };
   }, [accountId, attemptId, paper]);
-  return { ...view, choose: (q: CbtQuestionPayload, v: QueueAnswer) => controller.current?.choose(q, v), takeover: () => controller.current?.takeover(), retry: () => controller.current?.retry(), review: (key: string) => controller.current?.review(key), resolve: (row: AnswerOperation, choice: 'local' | 'server') => controller.current?.resolve(row, choice), finalize: (): Promise<CbtFinalizeResult> => controller.current?.finalize() ?? Promise.resolve({ outcome: 'unavailable', message: 'The writing session is not ready.' }) };
+  return { ...view, choose: (q: CbtQuestionPayload, v: QueueAnswer) => controller.current?.choose(q, v), markForReview: (q: CbtQuestionPayload, marked: boolean) => controller.current?.markForReview(q, marked), takeover: () => controller.current?.takeover(), retry: () => controller.current?.retry(), review: (key: string) => controller.current?.review(key), resolve: (row: AnswerOperation, choice: 'local' | 'server') => controller.current?.resolve(row, choice), exportRecovery: (): Promise<CbtRecoveryPackage> => controller.current?.exportRecovery() ?? Promise.reject(new Error('The writing session is not ready.')), importRecovery: (raw: string) => controller.current?.importRecovery(raw), applyRecovery: (key: string, allowRebase: boolean) => controller.current?.applyRecovery(key, allowRebase), clearRecovery: () => controller.current?.clearRecovery(), finalize: (): Promise<CbtFinalizeResult> => controller.current?.finalize() ?? Promise.resolve({ outcome: 'unavailable', message: 'The writing session is not ready.' }) };
 }

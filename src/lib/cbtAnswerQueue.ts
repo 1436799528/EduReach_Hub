@@ -36,6 +36,8 @@ export type AnswerOperation = {
   sessionGeneration?: number;
   /** Present only on a superseded conflict; links to the atomically inserted replacement. */
   supersededBy?: string;
+  /** Original device-only operation identity carried by an explicit recovery import. */
+  recoveredFrom?: string;
 };
 export type QueueScope = { accountId: string; attemptId: string };
 export type QueueTransport = {
@@ -82,7 +84,7 @@ function canonicalScope(scope: QueueScope): QueueScope {
 }
 function canonicalOperation(op: AnswerOperation): AnswerOperation {
   validateOperation(op, op);
-  return { ...op, accountId: op.accountId.toLowerCase(), attemptId: op.attemptId.toLowerCase(), questionId: op.questionId.toLowerCase(), operationKey: op.operationKey.toLowerCase(), ...(op.sessionId === undefined ? {} : { sessionId: op.sessionId.toLowerCase() }), ...(op.supersededBy === undefined ? {} : { supersededBy: op.supersededBy.toLowerCase() }) };
+  return { ...op, accountId: op.accountId.toLowerCase(), attemptId: op.attemptId.toLowerCase(), questionId: op.questionId.toLowerCase(), operationKey: op.operationKey.toLowerCase(), ...(op.sessionId === undefined ? {} : { sessionId: op.sessionId.toLowerCase() }), ...(op.supersededBy === undefined ? {} : { supersededBy: op.supersededBy.toLowerCase() }), ...(op.recoveredFrom === undefined ? {} : { recoveredFrom: op.recoveredFrom.toLowerCase() }) };
 }
 function validateOperation(op: AnswerOperation, scope: QueueScope) {
   validateScope(scope);
@@ -95,6 +97,7 @@ function validateOperation(op: AnswerOperation, scope: QueueScope) {
       ((op.sessionId === undefined) !== (op.sessionGeneration === undefined)) ||
       (op.sessionId !== undefined && (typeof op.sessionId !== 'string' || !UUID.test(op.sessionId) || !validRevision(op.sessionGeneration) || op.sessionGeneration < 1)) ||
       (op.supersededBy !== undefined && (op.status !== 'superseded' || typeof op.supersededBy !== 'string' || !UUID.test(op.supersededBy) || op.supersededBy.toLowerCase() === op.operationKey.toLowerCase())) ||
+      (op.recoveredFrom !== undefined && (typeof op.recoveredFrom !== 'string' || !UUID.test(op.recoveredFrom) || op.recoveredFrom.toLowerCase() === op.operationKey.toLowerCase())) ||
       !['pending', 'acknowledged', 'conflicted', 'resolved-server', 'superseded', 'closed'].includes(op.status)) {
     throw new Error('CBT queue requires review.');
   }
@@ -508,11 +511,11 @@ export class CbtAnswerQueue {
   list(): Promise<AnswerOperation[]> { return this.journal.list(this.scope); }
 
   /** Persist a new immutable logical mutation before it can be transmitted. */
-  async enqueue(questionId: string, position: number, selected: QueueAnswer, baseAnswer: QueueAnswer, revision: number, lease?: { sessionId: string; sessionGeneration: number }): Promise<AnswerOperation> {
+  async enqueue(questionId: string, position: number, selected: QueueAnswer, baseAnswer: QueueAnswer, revision: number, lease?: { sessionId: string; sessionGeneration: number }, recoveredFrom?: string, operationKey?: string): Promise<AnswerOperation> {
     const now = this.now();
     const op: AnswerOperation = canonicalOperation({ ...this.scope, questionId, position, selected, baseAnswer, expectedRevision: revision,
-      operationKey: this.makeId(), sequence: 0, createdAt: now, updatedAt: now, status: 'pending', lastServerAnswer: baseAnswer,
-      lastServerRevision: revision, acceptedRevision: null, ...(lease || {}) });
+      operationKey: operationKey ? canonicalId(operationKey) : this.makeId(), sequence: 0, createdAt: now, updatedAt: now, status: 'pending', lastServerAnswer: baseAnswer,
+      lastServerRevision: revision, acceptedRevision: null, ...(lease || {}), ...(recoveredFrom ? { recoveredFrom: canonicalId(recoveredFrom) } : {}) });
     validateOperation(op, this.scope);
     return this.journal.add(op);
   }

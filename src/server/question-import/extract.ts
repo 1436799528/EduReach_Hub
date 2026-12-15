@@ -13,10 +13,7 @@
 
 import { inflateRawSync } from 'node:zlib';
 import JSZip from 'jszip';
-// Import the library entry point directly: pdf-parse's index.js runs a debug
-// block when it is loaded as an ES module and tries to read a fixture that
-// ships only in its own repository.
-import pdfParse from 'pdf-parse/lib/pdf-parse.js';
+import type { SourceRegion } from './pdfOcr';
 
 export type ChoiceKey = 'A' | 'B' | 'C' | 'D' | 'E';
 
@@ -29,15 +26,59 @@ export type ExtractedItem = {
   optionD: string;
   optionE: string | null;
   correctOption: ChoiceKey | null;
+  answerProvenance: 'OFFICIAL_KEY' | 'AI_GENERATED' | 'HUMAN_VERIFIED' | 'UNVERIFIED';
+  answerVerificationStatus: 'verified' | 'needs_review' | 'conflicting' | 'unanswered' | 'unsupported_type';
+  verificationNotes: string | null;
   explanation: string | null;
   passage: string | null;
   topic: string | null;
   rawText: string;
+  sourceQuestionNumber: string | null;
+  sourcePage: number | null;
+  ocrConfidence: number | null;
+  ocrUsed: boolean;
+  questionType: 'mcq' | 'numerical' | 'short_answer' | 'theory' | 'comprehension';
+  paperInstruction: string | null;
+  sectionHeading: string | null;
+  sectionInstruction: string | null;
+  questionInstruction: string | null;
+  marks: number | null;
+  visualReference: boolean;
+  extractionWarnings: string[];
+  sourceRegion: SourceRegion | null;
+  diagramRegions: SourceRegion[];
+  isManualTranscription: boolean;
+  questionVerificationStatus: 'ocr_extracted' | 'needs_correction' | 'manual_transcription_pending' | 'human_verified' | 'approved_for_publication';
+  originalOcrExtraction: Record<string, unknown>;
 };
 
 export type Extraction = {
   items: ExtractedItem[];
   warnings: string[];
+  pagesInspected?: number;
+  ocrPages?: number[];
+  pageDiagnostics?: Array<{
+    page: number;
+    classification: 'cover' | 'instruction' | 'question' | 'advertisement' | 'end_matter' | 'unreadable';
+    ocrProcessed: boolean;
+    confidence: number | null;
+    detectedMarkers: number;
+    extractedQuestions: number;
+    warnings: string[];
+  }>;
+  reconciliation?: {
+    questionMarkersDetected: number;
+    candidatesExtracted: number;
+    structurallyComplete: number;
+    incomplete: number;
+    duplicateCandidates: number;
+    unresolvedMarkers: number;
+    unresolvedPages: number[];
+    missingQuestionNumbers: number[];
+    missingOptions: number;
+    diagramCandidates: number;
+    humanCorrectionCandidates: number;
+  };
   /**
    * Decompressed bytes this extraction spent on container parts (a `.docx`'s
    * `word/document.xml`, an `.xlsx`'s sheets and shared-string table).
@@ -94,7 +135,6 @@ export const UNSUPPORTED_EXTENSIONS: Record<string, string> = {
 const MAX_ZIP_ENTRIES = 60;
 const MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024;
 const MAX_ZIP_UNCOMPRESSED_BYTES = 80 * 1024 * 1024;
-const MAX_PDF_PAGES = 300;
 
 /** The archive limits, exported so a test asserts the shipped numbers. */
 export const ZIP_LIMITS = {
@@ -168,36 +208,184 @@ export async function extractQuestions(
 // PDF
 // ---------------------------------------------------------------------------
 
+export function classifyPdfPage(
+  pageNumber: number,
+  text: string,
+  detectedMarkers: number,
+  fallsBetweenQuestionPages: boolean,
+): NonNullable<Extraction['pageDiagnostics']>[number]['classification'] {
+  if (detectedMarkers > 0) return 'question';
+  const compactText = text.replace(/\s+/g, ' ').trim();
+  if (compactText.length < 24) return 'unreadable';
+  if (/\b(?:instructions? to candidates|answer all|time allowed|duration|do not open|write your name)\b/i.test(compactText)) return 'instruction';
+  if (/\b(?:end of questions|this is the end|turn over|thank you|disclaimer|malpractice)\b/i.test(compactText)) return 'end_matter';
+  if (pageNumber === 1 && /\b(?:waec|west african|physics|objective)\b/i.test(compactText)) return 'cover';
+  if (/\b(?:advertisement|contact us|visit our website|follow us|myschoolbrod\.com)\b/i.test(compactText)) return 'advertisement';
+  // Position alone cannot establish that a page contains questions. Preserve
+  // unexplained interstitial pages for manual review instead of misclassifying.
+  return fallsBetweenQuestionPages ? 'unreadable' : 'instruction';
+}
+
 async function extractPdf(buffer: Buffer): Promise<Extraction> {
-  // pdf.js (bundled by pdf-parse) reads `buffer.buffer` without honouring a
-  // Buffer's byteOffset, and a small file read through Node's Buffer pool has a
-  // non-zero offset. Passing an exactly-sized copy avoids a spurious
-  // "bad XRef entry" on the first parse.
-  const bytes = new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength));
-  let parsed: { text?: string; numpages?: number };
+  let pageResult: Awaited<ReturnType<typeof import('./pdfOcr').extractPdfPageText>>;
   try {
-    parsed = await pdfParse(bytes, { max: MAX_PDF_PAGES });
-  } catch {
+    const { extractPdfPageText } = await import('./pdfOcr');
+    pageResult = await extractPdfPageText(buffer);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('page limit')) {
+      throw new ExtractionError('too_large', error.message);
+    }
     throw new ExtractionError(
       'corrupt',
-      'The PDF could not be read. It may be damaged, password-protected or in an unsupported encoding. Export it again and retry.',
+      'The PDF could not be read or OCR could not be completed. Check that it is not damaged or password-protected, then retry.',
     );
   }
-  const text = normalizeText(parsed.text || '');
-  const pages = Number(parsed.numpages || 1);
-  const readable = text.replace(/[^A-Za-z0-9]/g, '');
-  // A page with a text layer normally holds tens of characters. A scanned page
-  // holds none, so the upload is routed to the person, not parsed into nonsense.
-  if (readable.length < Math.max(20, pages * 20)) {
-    throw new ExtractionError(
-      'ocr_required',
-      'This PDF has no usable text layer, which usually means it is a scan or a photograph. OCR is not enabled on this deployment: upload a text-based PDF, or type the questions into the review screen.',
+
+  const objectiveStart = /now\s+answer\s+(?:the\s+)?following\s+questions\s*\.?/i;
+  const hasObjectiveStart = pageResult.pages.some((page) => objectiveStart.test(page.text));
+  let foundQuestionStart = false;
+  const pageContents = pageResult.pages.map((page) => {
+    let content = page.text;
+    if (hasObjectiveStart && !foundQuestionStart) {
+      const start = objectiveStart.exec(content);
+      if (start) {
+        foundQuestionStart = true;
+        content = content.slice(start.index + start[0].length);
+      } else {
+        content = '';
+      }
+    }
+    return { ...page, extractionText: content };
+  });
+  const pageText = pageContents
+    .map((page) => `\n[[PDF_PAGE:${page.page};CONFIDENCE:${page.confidence ?? 'null'};OCR:${page.ocrUsed ? '1' : '0'}]]\n${page.extractionText}`)
+    .join('\n');
+  const inheritedInstructions = pageResult.pages
+    .flatMap((page) => page.text.split(/\r?\n/))
+    .filter((line) => /^(?:each question is followed|answer all the questions|give only one answer)/i.test(line.trim()))
+    .join('\n');
+  const items = parseProse(pageText, inheritedInstructions);
+  const warnings = [...pageResult.warnings];
+  if (!items.length) {
+    warnings.push('No numbered questions were segmented. The source paper remains available for manual page-by-page review.');
+  }
+  for (const item of items) {
+    const pageDiagnostics = pageResult.pages.find((page) => page.page === item.sourcePage);
+    const matchedRegion = pageDiagnostics?.questionRegions.find((entry) => entry.questionNumber === item.sourceQuestionNumber)?.region;
+    item.sourceRegion = matchedRegion || null;
+    if (item.ocrUsed && !item.sourceRegion) {
+      item.extractionWarnings.push('No reliable OCR bounding box was found for this question marker; use the full source page and select a region manually.');
+    }
+    if (pageDiagnostics) {
+      item.extractionWarnings.push(...pageDiagnostics.warnings.filter((warning) => !warning.includes('contains raster imagery')));
+      if (item.visualReference && pageDiagnostics.hasRasterImages) {
+        item.extractionWarnings.push(`A diagram or other visual is referenced on source page ${item.sourcePage}; inspect the original page before approval.`);
+      }
+    }
+    if (item.ocrUsed) {
+      item.extractionWarnings.push('Confirm the complete question and options against the source page before approval.');
+    }
+    if (item.visualReference) {
+      item.extractionWarnings.push(
+        `This question refers to a diagram, figure, table or other visual. Its source page (${item.sourcePage ?? 'unknown'}) is retained; confirm the visual in the original paper before publication.`,
+      );
+    }
+  }
+
+  const markerPages = pageContents
+    .map((page) => ({
+      page: page.page,
+      count: (page.extractionText.match(/^\s*(?:question\s*)?\d{1,3}\s*[.)\]:-]\s+\S/gim) || []).length,
+    }))
+    .filter((entry) => entry.count > 0);
+  const questionMarkersDetected = markerPages.reduce((sum, entry) => sum + entry.count, 0);
+  const sourceNumbers = new Set(items.map((item) => item.sourceQuestionNumber).filter((number): number is string => Boolean(number)));
+  const candidateFingerprints = new Set<string>();
+  let duplicateCandidates = 0;
+  let structurallyComplete = 0;
+  for (const item of items) {
+    const fingerprint = item.questionText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (fingerprint && candidateFingerprints.has(fingerprint)) duplicateCandidates += 1;
+    else if (fingerprint) candidateFingerprints.add(fingerprint);
+    const optionsComplete = item.questionType !== 'mcq' || [item.optionA, item.optionB, item.optionC, item.optionD].every((option) => option.trim());
+    if (item.sourceQuestionNumber && item.questionText.trim().length >= 8 && optionsComplete && item.sourcePage) {
+      structurallyComplete += 1;
+    }
+  }
+  // A page is unresolved when it has more OCR marker-like lines than returned
+  // candidates, not only when it yielded zero candidates. Counts remain
+  // heuristic: a false marker may create a warning, and missed OCR numbers may
+  // leave a page looking balanced despite a real omission.
+  const candidatesByPage = new Map<number, number>();
+  for (const item of items) {
+    if (item.sourcePage !== null) candidatesByPage.set(item.sourcePage, (candidatesByPage.get(item.sourcePage) || 0) + 1);
+  }
+  const unresolvedPages = markerPages
+    .filter((entry) => (candidatesByPage.get(entry.page) || 0) < entry.count)
+    .map((entry) => entry.page);
+  const numericQuestionNumbers = [...sourceNumbers].map(Number).filter(Number.isInteger).sort((a, b) => a - b);
+  const missingQuestionNumbers: number[] = [];
+  if (numericQuestionNumbers.length > 1) {
+    for (let number = numericQuestionNumbers[0]; number < numericQuestionNumbers.at(-1)!; number += 1) {
+      if (!sourceNumbers.has(String(number))) missingQuestionNumbers.push(number);
+    }
+  }
+  const reconciliation = {
+    questionMarkersDetected,
+    candidatesExtracted: items.length,
+    structurallyComplete,
+    incomplete: items.length - structurallyComplete,
+    duplicateCandidates,
+    unresolvedMarkers: Math.max(0, questionMarkersDetected - items.length),
+    unresolvedPages,
+    missingQuestionNumbers,
+    missingOptions: items.filter((item) => [item.optionA, item.optionB, item.optionC, item.optionD].some((option) => !option.trim())).length,
+    diagramCandidates: items.filter((item) => item.visualReference).length,
+    humanCorrectionCandidates: items.filter((item) => item.ocrUsed || item.extractionWarnings.length > 0).length,
+  };
+  if (reconciliation.unresolvedMarkers > 0 || reconciliation.incomplete > 0 || unresolvedPages.length > 0) {
+    warnings.push(
+      `Reconciliation is incomplete: ${questionMarkersDetected} question-like markers, ${items.length} candidates, ` +
+        `${reconciliation.incomplete} structurally incomplete candidates, ${reconciliation.duplicateCandidates} repeated candidates, ` +
+        `and unresolved marker pages ${unresolvedPages.length ? unresolvedPages.join(', ') : 'none'}. Marker counts are OCR heuristics, not a verified paper question total.`,
     );
   }
-  const warnings: string[] = [];
-  if (pages > 1)
-    warnings.push(`Read ${pages} PDF pages. Check that questions split across pages were joined correctly.`);
-  return { items: parseProse(text), warnings };
+  const firstQuestionPage = markerPages[0]?.page;
+  const lastQuestionPage = markerPages.at(-1)?.page;
+  const pageDiagnostics = pageContents.map((page) => {
+    const text = page.text;
+    const detectedMarkers = markerPages.find((entry) => entry.page === page.page)?.count ?? 0;
+    const pageFallsBetweenQuestionPages = Boolean(
+      hasObjectiveStart && firstQuestionPage !== undefined && lastQuestionPage !== undefined &&
+      page.page > firstQuestionPage && page.page < lastQuestionPage,
+    );
+    const classification = classifyPdfPage(page.page, text, detectedMarkers, pageFallsBetweenQuestionPages);
+    const extractedQuestions = candidatesByPage.get(page.page) || 0;
+    const diagnosticWarnings = [...page.warnings];
+    if (detectedMarkers > extractedQuestions) {
+      diagnosticWarnings.push(`OCR found ${detectedMarkers} question-like markers but segmented ${extractedQuestions} candidates on this page; reconcile the unmatched content against the original.`);
+    }
+    if (pageFallsBetweenQuestionPages && detectedMarkers === 0 && classification === 'unreadable') {
+      diagnosticWarnings.push('This page falls between pages with question markers but has no readable question marker or clear page classification; inspect it for a continuation.');
+    }
+    return {
+      page: page.page,
+      classification,
+      ocrProcessed: page.ocrUsed,
+      confidence: page.confidence,
+      detectedMarkers,
+      extractedQuestions,
+      warnings: diagnosticWarnings,
+    };
+  });
+  return {
+    items,
+    warnings: [...new Set(warnings)],
+    pagesInspected: pageResult.pageCount,
+    ocrPages: pageResult.pages.filter((page) => page.ocrUsed).map((page) => page.page),
+    pageDiagnostics,
+    reconciliation,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,10 +1344,34 @@ function fromParts(input: {
     optionD: options[3] || '',
     optionE: options[4] || null,
     correctOption: answerLetter(String(input.answerText || ''), options),
+    answerProvenance: 'UNVERIFIED',
+    answerVerificationStatus: answerLetter(String(input.answerText || ''), options) ? 'needs_review' : 'unanswered',
+    verificationNotes: 'Verify any supplied answer against an official marking scheme before approval.',
     explanation: cleanOptional(input.explanation),
     passage: cleanOptional(input.passage),
     topic: cleanOptional(input.topic),
     rawText: '',
+    sourceQuestionNumber: null,
+    sourcePage: null,
+    ocrConfidence: null,
+    ocrUsed: false,
+    questionType: options.some((option) => option.trim()) ? 'mcq' : 'theory',
+    paperInstruction: null,
+    sectionHeading: null,
+    sectionInstruction: null,
+    questionInstruction: null,
+    marks: null,
+    visualReference: /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown)\b/i.test(input.questionText),
+    extractionWarnings: [],
+    sourceRegion: null,
+    diagramRegions: [],
+    isManualTranscription: false,
+    questionVerificationStatus: 'ocr_extracted',
+    originalOcrExtraction: {
+      questionText: String(input.questionText || '').trim(),
+      optionA: options[0] || '', optionB: options[1] || '', optionC: options[2] || '', optionD: options[3] || '',
+      optionE: options[4] || null, rawText: '',
+    },
   };
 }
 
@@ -1291,7 +1503,7 @@ function jsonQuestion(entry: Record<string, unknown>): ExtractedItem | null {
 // Prose / plain text
 // ---------------------------------------------------------------------------
 
-const QUESTION_LINE = /^\s*(?:question\s*)?(\d{1,3})\s*[.)\]:-]\s*(.*)$/i;
+const QUESTION_LINE = /^\s*(?:question\s*)?(\d{1,3})\s*[.,)\]:-]\s*(.*)$/i;
 const OPTION_LINE = /^\s*\(?([A-Ea-e])\)?\s*[.)\]:-]\s*(.*)$/;
 const ANSWER_LINE = /^\s*(?:correct\s+)?(?:answer|ans)\s*[:\-–=]\s*\(?([A-Ea-e])\)?\s*[.;]?\s*$/i;
 const EXPLANATION_LINE = /^\s*(?:explanation|solution|reason)\s*[:\-–]\s*(.*)$/i;
@@ -1310,6 +1522,43 @@ function normalizeText(value: string): string {
     .trim();
 }
 
+function splitEmbeddedQuestionMarkers(lines: string[]): string[] {
+  const output: string[] = [];
+  let previousNumber = 0;
+  const plausibleQuestionStart = /^(?:which|what|the|a|an|in|when|if|calculate|determine|find|given|state|describe|how|why|from|for|as|use|identify|select)\b/i;
+  const markerPattern = /(?:^|\s)([|¦]?\s*)(\d{1,3})(?:\s*[.,)]\s*|\s+)/g;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const start = QUESTION_LINE.exec(line.replace(/^[|¦]\s*(?=\d{1,3}[.,)])/u, ''));
+    if (start) {
+      const number = Number(start[1]);
+      if (number === previousNumber + 1 && number <= 200) previousNumber = number;
+      output.push(rawLine);
+      continue;
+    }
+    let markerIndex = -1;
+    let markerNumber = 0;
+    for (const match of line.matchAll(markerPattern)) {
+      const number = Number(match[2]);
+      const tail = line.slice((match.index || 0) + match[0].length).trimStart();
+      if (number !== previousNumber + 1 || !plausibleQuestionStart.test(tail)) continue;
+      markerIndex = (match.index || 0) + Math.max(0, match[0].indexOf(match[1] || match[2]));
+      markerNumber = number;
+      break;
+    }
+    if (markerIndex >= 0) {
+      const prefix = line.slice(0, markerIndex).trim();
+      const questionStart = line.slice(markerIndex).trim();
+      if (prefix) output.push(prefix);
+      output.push(questionStart);
+      previousNumber = markerNumber;
+    } else {
+      output.push(rawLine);
+    }
+  }
+  return output;
+}
+
 type Draft = {
   number: number;
   questionLines: string[];
@@ -1318,19 +1567,35 @@ type Draft = {
   explanation: string[];
   passage: string | null;
   topic: string | null;
+  sectionHeading: string | null;
+  sectionInstruction: string[];
+  questionInstruction: string[];
+  marks: number | null;
+  sourcePage: number | null;
+  ocrConfidence: number | null;
+  ocrUsed: boolean;
+  extractionWarnings: string[];
   raw: string[];
 };
 
-function parseProse(input: string): ExtractedItem[] {
+function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedItem[] {
   const text = normalizeText(input);
   if (!text) return [];
-  const { lines, keyed } = splitAnswerKey(text);
+  const answerSplit = splitAnswerKey(text);
+  const lines = splitEmbeddedQuestionMarkers(answerSplit.lines);
+  const keyed = answerSplit.keyed;
   const drafts: Draft[] = [];
+  const objectivePaper = /\b(?:objective test|objective questions|multiple.choice|choose one letter)\b/i.test(text.slice(0, 8000));
+  const paperInstructions: string[] = inheritedPaperInstruction ? [inheritedPaperInstruction] : [];
+  const sectionInstructions: string[] = [];
   let current: Draft | null = null;
   let currentOption: ChoiceKey | null = null;
   let pendingPassage: string[] = [];
   let explanationMode = false;
   let sectionTopic: string | null = null;
+  let currentPage: number | null = null;
+  let currentPageConfidence: number | null = null;
+  let currentPageOcr = false;
 
   const flush = () => {
     if (current) drafts.push(current);
@@ -1340,6 +1605,13 @@ function parseProse(input: string): ExtractedItem[] {
   };
 
   for (const rawLine of lines) {
+    const pageMarker = /^\[\[PDF_PAGE:(\d+);CONFIDENCE:(null|[0-9.]+);OCR:([01])\]\]$/.exec(rawLine.trim());
+    if (pageMarker) {
+      currentPage = Number(pageMarker[1]);
+      currentPageConfidence = pageMarker[2] === 'null' ? null : Number(pageMarker[2]);
+      currentPageOcr = pageMarker[3] === '1';
+      continue;
+    }
     const line = rawLine.trim();
     if (!line) continue;
     let inlineCount = 0;
@@ -1349,20 +1621,33 @@ function parseProse(input: string): ExtractedItem[] {
       if (match[1] >= 'F') inlineExtra = true;
       if (inlineCount >= 5 && inlineExtra) break;
     }
-    if (
-      (current && current.options.size >= 4 && /^\(?[F-Z]\)?\s*[.)\]:-]\s+/.test(line)) ||
-      (inlineCount >= 5 && inlineExtra)
-    ) {
+    const extraOptionLine: boolean = Boolean(current && current.options.size >= 4 && /^\(?[F-Z]\)?\s*[.)\]:-]\s+/.test(line));
+    const excessiveInlineOptions: boolean = inlineCount >= 5 && inlineExtra;
+    const optionOverflow: boolean = extraOptionLine || excessiveInlineOptions;
+    if (optionOverflow && !currentPageOcr) {
       throw new ExtractionError(
         'unsupported',
         'This question has more than five options. Correct it manually before importing.',
       );
     }
+    if (optionOverflow && current && !QUESTION_LINE.test(line)) {
+      current.extractionWarnings.push('OCR detected more than five apparent options; verify the source and edit the question manually.');
+      current.raw.push(line);
+      continue;
+    }
     if (/^(?:page\s*)?\d{1,3}(?:\s*(?:of|\/)\s*\d{1,3})?$/i.test(line)) continue;
 
     const section = SECTION_LINE.exec(line);
     if (section) {
-      sectionTopic = (section[2] || `Section ${section[1]}`).trim().slice(0, 160) || null;
+      sectionTopic = `${section[1]}${section[2] ? ` — ${section[2]}` : ''}`.trim().slice(0, 160) || null;
+      sectionInstructions.length = 0;
+      continue;
+    }
+
+    if (/^(?:instructions?|read carefully|answer all|do not open|use the following|write your answers|each question is followed|give only one answer)/i.test(line)) {
+      if (current) current.questionInstruction.push(line);
+      else if (sectionTopic) sectionInstructions.push(line);
+      else paperInstructions.push(line);
       continue;
     }
 
@@ -1376,13 +1661,16 @@ function parseProse(input: string): ExtractedItem[] {
       continue;
     }
 
-    const question = QUESTION_LINE.exec(line);
+    const markerPrefixRemoved = /^[|¦]\s*(?=\d{1,3}(?:[.,)]|\s))/u.test(line);
+    const questionLine = line.replace(/^[|¦]\s*(?=\d{1,3}(?:[.,)]|\s))/u, '');
+    const question = QUESTION_LINE.exec(questionLine) || (currentPageOcr ? /^(\d{1,3})\s+(.+)$/.exec(questionLine) : null);
+    const markerPunctuationMissing = Boolean(question && currentPageOcr && !QUESTION_LINE.test(questionLine));
     if (question) {
       const number = Number(question[1]);
       // A page number, an option value or a year is not a question start. The
       // first question of a paper is 1; after that, numbers must move forward.
-      const expected = drafts.length === 0 ? 1 : drafts[drafts.length - 1].number + 1;
-      if (number === 1 || number >= expected || !current) {
+      const expected: number = current ? current.number + 1 : (drafts.at(-1)?.number ?? 0) + 1;
+      if (number === expected || (number > expected && current && current.options.size >= 4 && number <= 200)) {
         flush();
         current = {
           number,
@@ -1392,6 +1680,21 @@ function parseProse(input: string): ExtractedItem[] {
           explanation: [],
           passage: null,
           topic: sectionTopic,
+          sectionHeading: sectionTopic,
+          sectionInstruction: [...sectionInstructions],
+          questionInstruction: [],
+          marks: (() => {
+            const marks = /\[\s*(\d+)\s*marks?\s*\]/i.exec(question[2]);
+            return marks ? Number(marks[1]) : null;
+          })(),
+          sourcePage: currentPage,
+          ocrConfidence: currentPageConfidence,
+          ocrUsed: currentPageOcr,
+          extractionWarnings: [
+            ...(optionOverflow ? ['OCR detected more than five apparent options; verify the source and edit the question manually.'] : []),
+            ...(markerPrefixRemoved ? ['A stray OCR glyph preceded the question number; verify the original marker.'] : []),
+            ...(markerPunctuationMissing ? ['The OCR did not preserve the question-number punctuation; verify it against the source.'] : []),
+          ],
           raw: [line],
         };
         currentOption = null;
@@ -1494,6 +1797,36 @@ function parseProse(input: string): ExtractedItem[] {
     const questionText = cleanQuestionText(draft.questionLines.join(' '));
     if (!questionText && !options.size) continue;
     const answer = draft.answer || keyed.get(draft.number) || null;
+    const questionType = options.size > 0
+      ? passage
+        ? 'comprehension'
+        : /\b(?:calculate|determine|compute|find the value|what is the value)\b/i.test(questionText)
+          ? 'numerical'
+          : 'mcq'
+      : objectivePaper ? 'mcq' : 'theory';
+    const rawText = draft.raw.join('\n').slice(0, 6000);
+    const originalOcrExtraction = {
+      questionText,
+      optionA: options.get('A') || '',
+      optionB: options.get('B') || '',
+      optionC: options.get('C') || '',
+      optionD: options.get('D') || '',
+      optionE: options.get('E') || null,
+      rawText,
+    };
+    const visualReference = /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown|in the image)\b/i.test(
+      `${questionText}\n${rawText}\n${passage || ''}`,
+    );
+    const extractionWarnings: string[] = [...draft.extractionWarnings];
+    if (draft.raw.some((rawLine) => /^\s*\d{1,3}\s*,/.test(rawLine))) {
+      extractionWarnings.push('The OCR rendered a question-number separator as a comma; verify the original numbering.');
+    }
+    if (!draft.number) extractionWarnings.push('The original question number could not be established.');
+    if (draft.sourcePage === null) extractionWarnings.push('The source page could not be established.');
+    if (['mcq', 'numerical', 'comprehension'].includes(questionType) && [options.get('A'), options.get('B'), options.get('C'), options.get('D')].some((option) => !option?.trim())) {
+      extractionWarnings.push('One or more expected answer options are missing or unreadable.');
+    }
+    if (questionType === 'theory') extractionWarnings.push('Theory/practical item retained as theory; it is not eligible for auto-marked MCQ publication.');
     items.push({
       sourceIndex: items.length + 1,
       questionText,
@@ -1503,10 +1836,32 @@ function parseProse(input: string): ExtractedItem[] {
       optionD: options.get('D') || '',
       optionE: options.get('E') || null,
       correctOption: answer,
+      answerProvenance: 'UNVERIFIED',
+      answerVerificationStatus: answer ? 'needs_review' : 'unanswered',
+      verificationNotes: answer
+        ? 'The answer was found in source text but has not been checked against an official marking scheme.'
+        : 'No verified answer key is attached to this item.',
       explanation: cleanOptional(draft.explanation.join(' ')),
       passage,
       topic: draft.topic,
-      rawText: draft.raw.join('\n').slice(0, 6000),
+      rawText,
+      sourceQuestionNumber: String(draft.number),
+      sourcePage: draft.sourcePage,
+      ocrConfidence: draft.ocrUsed ? draft.ocrConfidence : null,
+      ocrUsed: draft.ocrUsed,
+      questionType,
+      paperInstruction: cleanOptional(paperInstructions.join('\n')),
+      sectionHeading: draft.sectionHeading,
+      sectionInstruction: cleanOptional(draft.sectionInstruction.join('\n')),
+      questionInstruction: cleanOptional(draft.questionInstruction.join('\n')),
+      marks: draft.marks,
+      visualReference,
+      extractionWarnings,
+      sourceRegion: null,
+      diagramRegions: [],
+      isManualTranscription: false,
+      questionVerificationStatus: 'ocr_extracted',
+      originalOcrExtraction,
     });
   }
   return applyAnswerKeys(items);

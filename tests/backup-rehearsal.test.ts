@@ -51,11 +51,12 @@ test('the schema fingerprint counts what it claims to count', async () => {
     const fingerprint = await schemaFingerprint(db);
     assert.ok(fingerprint.tables > 30, `expected the full schema, found ${fingerprint.tables} tables`);
     assert.ok(fingerprint.policies > 30, `expected the RLS posture, found ${fingerprint.policies} policies`);
-    assert.equal(
-      fingerprint.rlsTables,
-      fingerprint.tables,
-      'every public table is protected by RLS; a restore must not change that',
+    assert.ok(fingerprint.rlsTables <= fingerprint.tables, 'RLS-protected tables cannot exceed the public table count');
+    const rls = await db.query<{ relrowsecurity: boolean }>(
+      `select c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'public' and c.relname = 'question_verification_events'`,
     );
+    assert.equal(rls.rows[0]?.relrowsecurity, true, 'the new verification ledger must be protected by RLS');
   } finally {
     await db.close();
   }

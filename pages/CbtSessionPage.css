@@ -1,4 +1,42 @@
 
+.er-exam-shortcut-help {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem 1rem;
+  flex-wrap: wrap;
+  padding: .7rem .9rem;
+  margin: 0 0 1rem;
+  border: 1px solid rgba(23, 74, 58, .2);
+  border-radius: 10px;
+  background: #f5faf7;
+  color: #174A3A;
+  font-size: .86rem;
+}
+.er-exam-shortcut-help label { display: inline-flex; gap: .4rem; align-items: center; font-weight: 700; }
+.er-exam-shortcut-help span { flex: 1 1 24rem; }
+.er-exam-shared-passage {
+  max-height: min(55vh, 34rem);
+  overflow: auto;
+  margin: 1rem 0;
+  padding: clamp(1rem, 2.5vw, 1.6rem);
+  border-left: 4px solid #174A3A;
+  border-radius: 8px;
+  background: #f7faf8;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.er-exam-shared-passage h2 { margin: 0 0 .7rem; font-size: 1rem; color: #174A3A; }
+.er-exam-shared-passage p { margin: 0; }
+.er-exam-figure { margin: 1rem auto 1.5rem; max-width: 100%; text-align: center; }
+.er-exam-figure img { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; object-fit: contain; margin-inline: auto; }
+.er-exam-figure figcaption { margin-top: .45rem; color: #475569; font-size: .9rem; }
+.er-exam-figure-zoom { margin-top: .5rem; text-align: left; }
+.er-exam-figure-zoom summary { cursor: pointer; color: #174A3A; text-decoration: underline; }
+.er-exam-figure-zoom[open] img { max-height: 90vh; margin: .75rem auto; }
+.er-exam-figure [data-figure-fallback] { margin: .5rem 0; padding: .75rem; border: 1px solid #B14933; border-radius: 8px; color: #7f2e20; }
+.er-exam-tool:disabled { opacity: .6; cursor: not-allowed; }
+
 @media (max-width: 360px) {
   .er-exam-shell .er-exam-candidate {
     display: none;

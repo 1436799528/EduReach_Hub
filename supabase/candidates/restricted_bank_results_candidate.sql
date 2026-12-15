@@ -29,61 +29,10 @@ end $$;
 revoke all on function public.submit_cbt_attempt_configured(uuid,jsonb) from public,anon,authenticated,service_role;
 grant execute on function public.submit_cbt_attempt_configured(uuid,jsonb) to authenticated;
 
-alter function public.submit_cbt_attempt(uuid,uuid,jsonb) rename to cbt_unchecked_submit_legacy_candidate;
--- Repair the legacy scorer's ambiguous ON CONFLICT / attempt_id references.
--- Its full-bank contract is retained only for explicitly public banks below.
-create or replace function public.cbt_unchecked_submit_legacy_candidate(p_attempt_id uuid,p_exam_id uuid,p_answers jsonb)
-returns table(attempt_id uuid,score numeric,breakdown jsonb)
-language plpgsql security definer set search_path='' as $$
-declare
-  v_user uuid:=auth.uid(); v_attempt public.cbt_attempts%rowtype; v_question public.exam_questions%rowtype;
-  v_selected integer; v_correct integer; v_total integer:=0; v_score numeric; v_breakdown jsonb:='[]'::jsonb; v_now timestamptz:=now();
-begin
-  if v_user is null then raise exception 'Authentication required.'; end if;
-  select * into v_attempt from public.cbt_attempts a where a.id=p_attempt_id and a.exam_id=p_exam_id and a.user_id=v_user for update;
-  if not found then raise exception 'CBT attempt not found.'; end if;
-  if v_attempt.protocol <> 'legacy' then raise exception 'CBT protocol mismatch.'; end if;
-  if v_attempt.status<>'in_progress' then raise exception 'This CBT attempt has already been submitted.'; end if;
-  if v_attempt.expires_at is not null and v_attempt.expires_at<v_now then update public.cbt_attempts a set status='expired',updated_at=v_now where a.id=v_attempt.id; raise exception 'This CBT attempt has expired.'; end if;
-  for v_question in select q.* from public.exam_questions q where q.exam_id=p_exam_id order by q.position loop
-    v_total:=v_total+1; v_selected:=null;
-    if p_answers ? v_question.position::text then
-      begin v_selected:=(p_answers->>v_question.position::text)::integer; exception when others then raise exception 'Invalid answer for question %.',v_question.position; end;
-      if v_selected<0 or v_selected>3 then raise exception 'Invalid answer for question %.',v_question.position; end if;
-    end if;
-    v_correct:=ascii(v_question.correct_option)-ascii('A');
-    v_breakdown:=v_breakdown||jsonb_build_array(jsonb_build_object('question',v_question.position,'selected',v_selected,'correct',v_correct,'explanation',v_question.explanation));
-    insert into public.cbt_answers(attempt_id,question_id,selected_option,is_correct)
-      values(v_attempt.id,v_question.id,case when v_selected is null then null else chr(ascii('A')+v_selected) end,case when v_selected is null then false else v_selected=v_correct end)
-      on conflict on constraint cbt_answers_attempt_id_question_id_key do update set selected_option=excluded.selected_option,is_correct=excluded.is_correct,answered_at=now();
-  end loop;
-  select count(*) into v_correct from public.cbt_answers a where a.attempt_id=v_attempt.id and a.is_correct=true;
-  if v_total=0 then raise exception 'This CBT exam has no questions yet.'; end if;
-  v_score:=round((v_correct::numeric/v_total::numeric)*100,2);
-  update public.cbt_attempts a set status='submitted',submitted_at=v_now,score=v_score,correct_answers=v_correct,total_questions=v_total,updated_at=v_now where a.id=v_attempt.id and a.status='in_progress';
-  return query select v_attempt.id,v_score,v_breakdown;
-end $$;
-revoke all on function public.cbt_unchecked_submit_legacy_candidate(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
-create function public.submit_cbt_attempt(p_attempt_id uuid,p_exam_id uuid,p_answers jsonb)
-returns table(attempt_id uuid,score numeric,breakdown jsonb)
-language plpgsql security definer set search_path='' as $$
-declare v_exam uuid; v_released boolean;
-begin
-  select a.exam_id into v_exam from public.cbt_attempts a where a.id=p_attempt_id and a.user_id=auth.uid();
-  if not found or v_exam is distinct from p_exam_id or not public.cbt_bank_lock_candidate_access(v_exam) then raise exception 'CBT attempt not found.'; end if;
-  -- This old scorer reads the whole current bank rather than a frozen paper.
-  -- Restricted use is intentionally unsupported; use the configured scorer.
-  if not exists (select 1 from public.cbt_bank_security s where s.exam_id=v_exam and s.visibility='public') then
-    raise exception 'Legacy submission is unavailable for this bank.';
-  end if;
-  v_released:=public.cbt_bank_corrections_released(v_exam);
-  return query select r.attempt_id,case when v_released then r.score else null end,
-    case when v_released then r.breakdown else '[]'::jsonb end
-    from public.cbt_unchecked_submit_legacy_candidate(p_attempt_id,p_exam_id,p_answers) r;
-end $$;
+-- The obsolete caller-selected-exam scorer reads the mutable full bank rather
+-- than the attempt's frozen paper, so no application role may invoke it.
 revoke all on function public.submit_cbt_attempt(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.submit_cbt_attempt(uuid,uuid,jsonb) to authenticated;
--- The older subject-submit RPC is not a supported authenticated entry point.
+-- The older subject-submit RPC is likewise not a supported authenticated entry point.
 revoke all on function public.submit_cbt_attempt_for_subjects(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
 
 alter function public.get_cbt_result(uuid) rename to cbt_unchecked_result_candidate;

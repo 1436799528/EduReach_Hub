@@ -10,6 +10,7 @@ import JSZip from 'jszip';
 import { XMLParser } from 'fast-xml-parser';
 import {
   ExtractionError,
+  classifyPdfPage,
   extractQuestions,
   extensionOf,
   isSupportedUpload,
@@ -18,6 +19,7 @@ import {
   readSheetRows,
 } from '../src/server/question-import/extract';
 import { validateItem } from '../src/server/question-import/validate';
+import { hasUsablePdfTextLayer, orderOcrLines, orderPdfTextItems, questionRegionsFromTsv } from '../src/server/question-import/pdfOcr';
 
 // EXT-1: the extractor turns common question-paper formats into candidate
 // questions. These tests use the real parsers (pdf-parse, JSZip, the OOXML
@@ -189,18 +191,80 @@ test('reads an Excel workbook through its shared strings', async () => {
   assert.equal(result.items[0].correctOption, 'C');
 });
 
-test('reads a text-layer PDF', async () => {
+test('reads a text-layer PDF without sending it through OCR and records its source page', async () => {
   const result = await extractQuestions(readFileSync(join(FIXTURES, 'sample-questions.pdf')), 'sample-questions.pdf');
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].questionText, 'What is 8 + 5?');
   assert.equal(result.items[0].correctOption, 'B');
+  assert.equal(result.items[0].sourceQuestionNumber, '1');
+  assert.equal(result.items[0].sourcePage, 1);
+  assert.equal(result.items[0].ocrUsed, false);
+  assert.equal(result.ocrPages?.length, 0);
+  assert.equal(result.pageDiagnostics?.length, 1);
+  assert.equal(result.pageDiagnostics?.[0].extractedQuestions, 1);
+  assert.equal(result.pageDiagnostics?.[0].classification, 'question');
 });
 
-test('rejects a scanned PDF instead of returning empty questions silently', async () => {
-  await assert.rejects(
-    () => extractQuestions(readFileSync(join(FIXTURES, 'no-text-layer.pdf')), 'scan.pdf'),
-    (error: unknown) => error instanceof ExtractionError && error.code === 'ocr_required',
-  );
+test('OCRs a scanned PDF page and reports unresolved content without inventing questions', async () => {
+  const result = await extractQuestions(readFileSync(join(FIXTURES, 'no-text-layer.pdf')), 'scan.pdf');
+  assert.equal(result.pagesInspected, 1);
+  assert.deepEqual(result.ocrPages, [1]);
+  assert.equal(result.items.length, 0);
+  assert.ok(result.warnings.some((warning) => /No numbered questions were segmented/.test(warning)));
+  assert.equal(result.reconciliation?.candidatesExtracted, 0);
+  assert.deepEqual(result.reconciliation?.unresolvedPages, []);
+});
+
+test('page classification does not turn an advertisement between question pages into missing exam content', () => {
+  assert.equal(classifyPdfPage(5, 'Visit our website at myschoolbrod.com for past questions', 0, true), 'advertisement');
+  assert.equal(classifyPdfPage(6, '', 0, true), 'unreadable');
+  assert.equal(classifyPdfPage(11, 'Disclaimer: malpractice attracts penalties.', 0, false), 'end_matter');
+  assert.equal(classifyPdfPage(7, '1. Which statement is correct?', 1, false), 'question');
+});
+
+test('text-layer detection rejects repeated watermark text but accepts a concise real question', () => {
+  assert.equal(hasUsablePdfTextLayer('1. Which gas is absorbed? A. Oxygen B. Carbon dioxide C. Hydrogen D. Nitrogen'), true);
+  assert.equal(hasUsablePdfTextLayer('FROM WWW.MYSCHOOLBROD.COM.NG '.repeat(20)), false);
+});
+
+test('question source regions use OCR word boxes and stay absent when no numbered marker box exists', () => {
+  const tsv = [
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+    '5\t1\t1\t1\t1\t1\t100\t100\t25\t16\t96\t4.',
+    '5\t1\t1\t1\t1\t2\t130\t100\t120\t16\t93\tWhich',
+    '5\t1\t1\t1\t2\t1\t100\t150\t180\t16\t91\tA. first choice',
+    '5\t1\t1\t1\t3\t1\t100\t220\t185\t16\t92\tB. second choice',
+    '5\t1\t1\t1\t4\t1\t100\t300\t25\t16\t95\t5.',
+    '5\t1\t1\t1\t4\t2\t130\t300\t100\t16\t90\tNext question',
+  ].join('\n');
+  const regions = questionRegionsFromTsv(tsv, 600, 1000);
+  assert.deepEqual(regions.map((entry) => entry.questionNumber), ['4', '5']);
+  assert.equal(regions[0].region.origin, 'ocr');
+  assert.ok(regions[0].region.x >= 0 && regions[0].region.x < 1);
+  assert.ok(regions[0].region.y >= 0.1 && regions[0].region.y < 0.2);
+  assert.ok(regions[0].region.height > 0.12);
+  assert.deepEqual(questionRegionsFromTsv(tsv.replace('\t4.\n','\t4\n'), 600, 1000).map((entry) => entry.questionNumber), ['5']);
+});
+
+test('reconstructs two-column native and OCR text in left-column then right-column order', () => {
+  const text = orderPdfTextItems([
+    { str: 'Left first', transform: [1, 0, 0, 1, 30, 900], width: 80 },
+    { str: 'Right first', transform: [1, 0, 0, 1, 320, 900], width: 80 },
+    { str: 'Left second', transform: [1, 0, 0, 1, 30, 850], width: 80 },
+    { str: 'Right second', transform: [1, 0, 0, 1, 320, 850], width: 80 },
+    { str: 'Left third', transform: [1, 0, 0, 1, 30, 800], width: 80 },
+    { str: 'Right third', transform: [1, 0, 0, 1, 320, 800], width: 80 },
+  ], 595, 1000);
+  assert.deepEqual(text.split('\n'), ['Left first', 'Left second', 'Left third', 'Right first', 'Right second', 'Right third']);
+  const ocr = orderOcrLines([
+    { text: 'Left first', confidence: 96, bbox: { x0: 30, y0: 100, x1: 110, y1: 120 } },
+    { text: 'Right first', confidence: 96, bbox: { x0: 320, y0: 100, x1: 400, y1: 120 } },
+    { text: 'Left second', confidence: 96, bbox: { x0: 30, y0: 150, x1: 110, y1: 170 } },
+    { text: 'Right second', confidence: 96, bbox: { x0: 320, y0: 150, x1: 400, y1: 170 } },
+    { text: 'Left third', confidence: 96, bbox: { x0: 30, y0: 200, x1: 110, y1: 220 } },
+    { text: 'Right third', confidence: 96, bbox: { x0: 320, y0: 200, x1: 400, y1: 220 } },
+  ], 595, 1000);
+  assert.deepEqual(ocr.split('\n'), ['Left first', 'Left second', 'Left third', 'Right first', 'Right second', 'Right third']);
 });
 
 test('reads supported files inside a ZIP and reports the files it skipped', async () => {

@@ -133,6 +133,7 @@ export const ANALYTICS_TAXONOMY: Record<AnalyticsEventName, AnalyticsEventSpec> 
     metadata: {
       examId: { type: 'string', max: 64, required: true, note: 'Bank identifier.' },
       examTitle: { type: 'string', max: 120, note: 'Published bank title, for the console.' },
+      sessionMode: { type: 'string', max: 20, required: true, note: 'Practice or mock attempt mode.' },
     },
   },
   cbt_submit: {
