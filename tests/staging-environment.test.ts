@@ -122,4 +122,5 @@ test('a staging verification workflow exists and never receives production secre
   assert.match(workflow, /staging:check/);
   assert.match(workflow, /STAGING_SUPABASE_SERVICE_ROLE_KEY/, 'workflow must read the staging-scoped secret name');
   assert.ok(!/secrets\.SUPABASE_SERVICE_ROLE_KEY/.test(workflow), 'workflow must not use the production secret name');
+  assert.ok(!workflow.includes('--allow-unconfigured'), 'workflow must run strict now that the STAGING_* secrets exist');
 });

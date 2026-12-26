@@ -11,9 +11,10 @@
 # never read the production secret names):
 #   STAGING_VITE_SUPABASE_URL / STAGING_VITE_SUPABASE_PUBLISHABLE_KEY
 #   STAGING_SUPABASE_SERVICE_ROLE_KEY
-# Until they are set the env check runs with --allow-unconfigured and reports
-# WARN instead of failing; a wrong-project reference ALWAYS fails. Remove the
-# flag once the secrets exist so a deleted secret turns the job red.
+# The three STAGING_* secrets are REQUIRED (set by the operator
+# 2026-12-26): the contract runs strict, with no unconfigured tolerance, so a
+# deleted or emptied secret turns the job red, and a wrong-project
+# reference ALWAYS fails.
 #
 # Readiness is reported verbatim but is not fatal unless the workflow is run
 # with strict_ready=true: staging schema gaps (e.g. migration-ledger replay)
@@ -60,22 +61,20 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
           EDUREACH_SITE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
-        run: |
-          if [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            npm run staging:check -- --env-only
-          else
-            echo "::warning::Staging secrets are not set; running unconfigured-tolerant. Set STAGING_* secrets, then drop --allow-unconfigured."
-            npm run staging:check -- --env-only --allow-unconfigured
-          fi
+        run: npm run staging:check -- --env-only
 
       - name: Probe the deployed staging site
         env:
           BASE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
           STRICT: ${{ inputs.strict_ready }}
+          VITE_SUPABASE_URL: ${{ secrets.STAGING_VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          EDUREACH_SITE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
         run: |
           ARGS=(--url "$BASE_URL")
           if [ "$STRICT" = "true" ]; then ARGS+=(--strict-ready); fi
-          npm run staging:check -- --allow-unconfigured "${ARGS[@]}" || {
+          npm run staging:check "${ARGS[@]}" || {
             echo "::error::Staging probe failed for $BASE_URL (see output above)."
             exit 1
           }
