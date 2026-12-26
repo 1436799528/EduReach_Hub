@@ -10,7 +10,8 @@ const question = '33333333-3333-4333-8333-333333333333';
 
 type Write = { expectedRevision: number; operationKey: string; questionId: string; selected: number | null; sessionId: string; sessionGeneration: number };
 async function setup(context: BrowserContext) {
-  let revision = 0, answers: Record<string, number> = {}, reviewMarks: Record<string, true> = {}, active: { id: string; generation: number } | null = null, status = 'in_progress';
+  let revision = 0, answers: Record<string, number> = {}, active: { id: string; generation: number } | null = null, status = 'in_progress';
+  const reviewMarks: Record<string, true> = {};
   const sessions = new Map<string, { id: string; generation: number }>();
   const ledger = new Map<string, { body: Write; acceptedRevision: number; outcome: 'accepted' | 'conflict' }>();
   const writes: Write[] = [], reviewWrites: unknown[] = [], sessionsSent: unknown[] = [], finalizes: { expectedRevision: number; operationKey: string; sessionId: string; sessionGeneration: number }[] = [], legacy: string[] = [];
