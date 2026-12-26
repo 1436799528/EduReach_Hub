@@ -31,6 +31,8 @@
     "schema:audit": "tsx scripts/schema-audit.ts",
     "migrations:checklist": "tsx scripts/migration-checklist.ts",
     "env:check": "tsx scripts/env-check.ts",
+    "staging:check": "tsx scripts/staging-check.ts",
+    "staging:smoke": "tsx scripts/smoke-check.ts",
     "perf:audit": "tsx scripts/perf-audit.ts",
     "audit:ci": "npm audit --audit-level=low",
     "analytics:audit": "tsx scripts/analytics-audit.ts",

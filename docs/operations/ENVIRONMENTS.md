@@ -14,8 +14,8 @@ in a document, a log or a commit.
 | | Development | Staging | Production |
 |---|---|---|---|
 | Who uses it | maintainer, locally | QA / reviewer | students and staff |
-| Runs where | `npm run dev` on `http://localhost:3000` (`PORT`) | **not deployed yet** | Netlify site `aa0aef85-2371-48ec-9569-3dcacb7cfe47` → `https://edureachhub.netlify.app` |
-| Runtime | Vite dev server + Express in one process | Netlify Functions (same Express app) once built | Netlify Functions (`netlify/functions/api.ts`) + `dist/` static |
+| Runs where | `npm run dev` on `http://localhost:3000` (`PORT`) | Vercel project `edureach-hub-staging` → `https://edureach-hub-staging.vercel.app` (noindex) | Netlify site `aa0aef85-2371-48ec-9569-3dcacb7cfe47` → `https://edureachhub.netlify.app` |
+| Runtime | Vite dev server + Express in one process | Vercel Node function `api/index.ts` (same Express app) + `dist/` static | Netlify Functions (`netlify/functions/api.ts`) + `dist/` static |
 | Supabase project | `EduReach-Hub-Staging` (`kilkvajanoesqtzclsrs`, eu-central-1) **or** a local Supabase CLI stack | `EduReach-Hub-Staging` (`kilkvajanoesqtzclsrs`, eu-central-1) | `EduReach-V1` (`gjdfatwcoosyuhakrrhh`, eu-west-1) |
 | Data | disposable | disposable, no real student data | real |
 | Scheduled newsroom job | not scheduled | not scheduled | `netlify/functions/daily-news-refresh.ts` (`@daily`) |
@@ -75,10 +75,23 @@ Canonical lists: `.env.example` (development) and `.env.production.example`
 | `CBT_LEGACY_SCHEMA` | function | optional | not set; see §6 |
 | `EDUREACH_ADMIN_BOOTSTRAP_EMAIL` | function | one-time | used by the bootstrap path only |
 
-### Staging (to be created when the staging site exists)
+### Staging (Vercel project `edureach-hub-staging`, created 26 December 2026)
 
-Same names, pointed at `kilkvajanoesqtzclsrs`. Nothing is configured yet because there
-is no staging site to configure.
+Same names, pointed at `kilkvajanoesqtzclsrs`, set on the staging project's
+production + preview targets (that project's "production" deployment *is* the
+staging site; it must never receive production values):
+
+| Variable | Presence |
+|---|---|
+| `VITE_SUPABASE_URL` | set — staging project URL |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | set — staging publishable key |
+| `SUPABASE_SERVICE_ROLE_KEY` | set — dedicated staging server key (`staging_service_role`), function scope only |
+| `EDUREACH_SITE_URL` | set — `https://edureach-hub-staging.vercel.app` |
+
+Template: `.env.staging.example`. Gate: `npm run staging:check` (fails closed
+on the production reference). The same three staging values are mirrored as
+GitHub secrets `STAGING_VITE_SUPABASE_URL`, `STAGING_VITE_SUPABASE_PUBLISHABLE_KEY`,
+`STAGING_SUPABASE_SERVICE_ROLE_KEY` for the weekly verification workflow.
 
 ### Development
 
@@ -96,6 +109,7 @@ unconfigured fallbacks, which is what the E2E suite assumes.
 ## 4. How to check an environment
 
 ```bash
+npm run staging:check     # staging gate: env contract (staging ref, never production) + optional live probe
 npm run prod:validate     # variables, connectivity and migration history for a target
 npm run smoke             # exits 0 only when /api/health/ready reports "ready"
 curl -s <origin>/api/health/ready   # 200 ready | 503 degraded, per-check JSON
