@@ -75,6 +75,19 @@ jobs:
       - name: End-to-end performance
         run: npm run e2e:perf
 
+      # The full candidate walkthrough needs the isolated mocked-CBT build:
+      # PLAYWRIGHT_JAMB_UI=1 bakes in the local 127.0.0.1:54321 Supabase
+      # fixture the spec intercepts. In the standard build the spec
+      # self-skips (same convention as jamb-subject-selection), so this
+      # step is where it actually runs. It sits after the WebKit and perf
+      # profiles so those keep measuring the standard build.
+      - name: End-to-end tests (configured CBT walkthrough)
+        env:
+          PLAYWRIGHT_JAMB_UI: '1'
+        run: |
+          npm run build:e2e-client
+          npx playwright test tests/e2e/cbt-phase-3-2-walkthrough.spec.ts --project=desktop-chromium --project=mobile-chromium
+
       - name: Database and accessibility audits
         run: npm run rls:audit && npm run a11y:audit && npm run audit:ci
 
