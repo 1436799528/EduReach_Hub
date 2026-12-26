@@ -5,8 +5,8 @@ import { isCbtShortcutContextSafe, resolveCbtShortcut } from '../src/lib/cbtShor
 
 const safeModifiers = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false };
 
-test('CBT shortcut mapping covers candidate A-D and existing numeric answers', () => {
-  for (const [key, option] of [['a', 0], ['B', 1], ['c', 2], ['D', 3], ['1', 0], ['4', 3]] as const) {
+test('CBT shortcut mapping covers candidate A-E and existing numeric answers', () => {
+  for (const [key, option] of [['a', 0], ['B', 1], ['c', 2], ['D', 3], ['e', 4], ['E', 4], ['1', 0], ['4', 3], ['5', 4]] as const) {
     assert.deepEqual(resolveCbtShortcut(key, false), { type: 'answer', option });
   }
 });

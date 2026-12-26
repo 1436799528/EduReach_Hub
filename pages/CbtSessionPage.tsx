@@ -1,6 +1,6 @@
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Calculator, CheckCircle2, Clock3, Eraser,
-  Flag, Grid3X3, LogOut, Send, X,
+  Flag, Grid3X3, Keyboard, LogOut, Send, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import ScientificCalculator from '../src/components/ScientificCalculator';
@@ -193,6 +193,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
   const [shortcutsEnabled, setShortcutsEnabled] = useState(() => { try { return localStorage.getItem('edureach-cbt-shortcuts-enabled') !== 'false'; } catch { return true; } });
+  const [padOpen, setPadOpen] = useState(() => { try { return localStorage.getItem('edureach-cbt-jamb-pad') === 'true'; } catch { return false; } });
   const [confirmKind, setConfirmKind] = useState<'submit' | 'end' | 'unanswered' | null>(null);
 
   const submitDialog = useRef<HTMLDialogElement | null>(null);
@@ -860,7 +861,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
       if (!isCbtShortcutContextSafe(target, event)) return;
       const action = resolveCbtShortcut(event.key, attempt.calculatorAllowed);
       if (!action) return;
-      if (action.type === 'answer') choose(action.option);
+      if (action.type === 'answer' && action.option < questions[index].options.length) choose(action.option);
       else if (action.type === 'next') goTo(index + 1);
       else if (action.type === 'previous') goTo(index - 1);
       else if (action.type === 'review') toggleMark(questions[index].position);
@@ -994,6 +995,19 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
   const currentSubjectEntry = subjectPlan.length > 1
     ? subjectPlan.find((plan) => question?.position >= plan.first && question?.position <= plan.last)
     : null;
+  const togglePad = () => {
+    setPadOpen((current) => {
+      const next = !current;
+      try { localStorage.setItem('edureach-cbt-jamb-pad', String(next)); } catch { /* preference is page-local */ }
+      return next;
+    });
+  };
+  // JAMB lets a candidate submit from any question (with confirmation);
+  // the unanswered warning still intervenes first when answers are missing.
+  function openSubmitFlow() {
+    if (v2SubmittingBlocked || submitting) return;
+    setConfirmKind(unansweredCount > 0 ? 'unanswered' : 'submit');
+  }
   function handlePrimaryAction() {
     if (isLastQuestion) {
       // Final question: check for unanswered before confirming.
@@ -1041,6 +1055,9 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           </button>
           <button type="button" className="er-exam-tool" onClick={() => setPaletteOpen((current) => !current)} aria-expanded={paletteOpen} aria-controls="er-exam-question-navigator" aria-label="Toggle question navigator">
             <Grid3X3 size={15} /> <span className="er-exam-tool-label">Questions</span>
+          </button>
+          <button type="button" className="er-exam-tool" onClick={togglePad} aria-expanded={padOpen} aria-controls="er-exam-jamb-pad" aria-label="Toggle JAMB 8-key pad" title="JAMB 8-key pad: A–E answer · P previous · N next · S submit · R clear">
+            <Keyboard size={15} /> <span className="er-exam-tool-label">JAMB pad</span>
           </button>
           <button type="button" className="er-exam-end" style={{ backgroundColor: '#B14933', color: '#ffffff', border: '2px solid #8f3727', boxShadow: '0 2px 8px rgba(0,0,0,0.22)', minHeight: 40, padding: '8px 14px', borderRadius: 8 }} onClick={() => setConfirmKind('end')} disabled={Boolean(v2Paper)} aria-label="End test" title={v2Paper ? 'Ending without submitting is unavailable for this attempt' : undefined}>
             <LogOut size={15} /> <span className="er-exam-tool-label">End Test</span>
@@ -1180,7 +1197,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           <article className="er-exam-question">
             <div className="er-exam-shortcut-help" aria-label="Keyboard shortcut instructions">
               <label><input type="checkbox" checked={shortcutsEnabled} onChange={(event) => { setShortcutsEnabled(event.target.checked); try { localStorage.setItem('edureach-cbt-shortcuts-enabled', String(event.target.checked)); } catch { /* preference is page-local */ } }} /> Enable keyboard shortcuts</label>
-              {shortcutsEnabled && <span>A–D answer · N/P next or previous · R mark for review · S open submit confirmation · Y calculator only when permitted. Shortcuts pause in fields, dialogs, and interactive controls.</span>}
+              {shortcutsEnabled && <span>A–E answer · N/P next or previous · R mark for review · S open submit confirmation · Y calculator only when permitted. The on-screen JAMB pad (top bar) mirrors the JAMB 8-key device. Shortcuts pause in fields, dialogs, and interactive controls.</span>}
             </div>
             {question?.sharedPassage && <section className="er-exam-shared-passage" aria-label="Shared reading passage"><h2>Reading passage</h2><p>{question.sharedPassage}</p></section>}
             {question?.figures?.map((figure, figureIndex) => <CbtFigure key={`${question.id}-figure-${figureIndex}`} figure={figure} index={figureIndex} />)}
@@ -1243,6 +1260,11 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
                 Next <ArrowRight size={15} />
               </button>
             )}
+            {!isLastQuestion && (
+              <button type="button" className="er-exam-submit-anytime" disabled={v2SubmittingBlocked || submitting} title={v2SubmittingBlocked ? 'Submit after every answer is saved and the writing session is active.' : undefined} onClick={openSubmitFlow}>
+                <Send size={15} /> Submit
+              </button>
+            )}
           </div>
 
           {actionError && <div className="hub-form-error" role="alert">{actionError}</div>}
@@ -1262,7 +1284,7 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
               <div key={subject} className="er-exam-palette-group">
                 <h3>{subject}</h3>
                 <div className="er-exam-palette-grid">
-                  {list.map((item) => {
+                  {list.map((item, subjectIndex) => {
                     const position = item.position;
                     const isAnswered = visibleAnswers[position] !== undefined;
                     const isMarkedItem = Boolean(visibleMarks[position]);
@@ -1278,10 +1300,10 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
                         type="button"
                         className={classes.join(' ')}
                         aria-current={isCurrent ? 'true' : undefined}
-                        aria-label={'Question ' + (questions.indexOf(item) + 1) + ', ' + subject + ', ' + (isAnswered ? 'answered' : 'unanswered') + (isMarkedItem ? ', marked for review' : '')}
+                        aria-label={'Question ' + (subjectIndex + 1) + ' of ' + list.length + ' in ' + subject + (isCurrent ? ', current question' : '') + ', ' + (isAnswered ? 'answered' : 'unanswered') + (isMarkedItem ? ', marked for review' : '')}
                         onClick={() => { goTo(questions.indexOf(item)); setPaletteOpen(false); }}
                       >
-                        {questions.indexOf(item) + 1}
+                        {subjectIndex + 1}
                       </button>
                     );
                   })}
@@ -1390,6 +1412,29 @@ export default function CbtSessionPage({ attemptId }: { attemptId: string }) {
           </div>
         </div>
       </dialog>
+
+      {padOpen && (
+        <div id="er-exam-jamb-pad" className="er-exam-jamb-pad" role="group" aria-label="JAMB 8-key pad">
+          <div className="er-exam-jamb-pad-head">
+            <strong>JAMB 8-key pad</strong>
+            <button type="button" onClick={togglePad} aria-label="Close JAMB pad"><X size={14} /></button>
+          </div>
+          <div className="er-exam-jamb-pad-grid">
+            {(question?.options ?? []).map((_option, optionIndex) => {
+              const letter = String.fromCharCode(65 + optionIndex);
+              const isPadSelected = selected === optionIndex;
+              return (
+                <button key={letter} type="button" className={isPadSelected ? 'is-selected' : undefined} aria-pressed={isPadSelected} aria-label={`Select option ${letter}`} disabled={v2OptionBlocked} onClick={() => choose(optionIndex)}>{letter}</button>
+              );
+            })}
+            <button type="button" aria-label="Previous question (P)" disabled={index === 0} onClick={() => goTo(index - 1)}>P</button>
+            <button type="button" aria-label="Next question (N)" onClick={handlePrimaryAction}>N</button>
+            <button type="button" className="er-exam-jamb-pad-submit" aria-label="Submit examination (S)" disabled={v2SubmittingBlocked || submitting} onClick={openSubmitFlow}>S</button>
+            <button type="button" aria-label="Clear answer (R)" disabled={v2OptionBlocked || selected === undefined} onClick={clearAnswer}>R</button>
+          </div>
+          <p className="er-exam-jamb-pad-hint">A–E answer · P previous · N next · S submit · R clear — like the JAMB eight-key device.</p>
+        </div>
+      )}
 
       {calcOpen && <ScientificCalculator onClose={() => setCalcOpen(false)} />}
       <SiteFooter />

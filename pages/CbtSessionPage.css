@@ -170,3 +170,187 @@ body.er-exam-mode {
     padding: 6px 8px;
   }
 }
+
+/* JAMB subject-map colours, mirroring the real CBT screen: green =
+   answered, grey = unanswered, blue = current question, amber = marked
+   for review. Colour is never the only cue: the current cell keeps a
+   blue outline, marked cells keep their inset bar, and every cell's
+   accessible name states its status in words. */
+.er-exam-palette-cell.is-unanswered {
+  background: #e5e7eb;
+  border-color: #9ca3af;
+  color: #374151;
+}
+
+.er-exam-palette-cell.is-answered {
+  background: #15803d;
+  border-color: #14532d;
+  color: #ffffff;
+}
+
+.er-exam-palette-cell.is-marked {
+  background: #f59e0b;
+  border-color: #b45309;
+  color: #451a03;
+}
+
+.er-exam-palette-cell.is-answered.is-marked {
+  background: #15803d;
+  border-color: #14532d;
+  color: #ffffff;
+  box-shadow: inset 0 -5px 0 #f59e0b;
+}
+
+.er-exam-palette-cell.is-current,
+.er-exam-palette-cell.is-current.is-answered,
+.er-exam-palette-cell.is-current.is-marked,
+.er-exam-palette-cell.is-current.is-answered.is-marked {
+  background: #1d4ed8;
+  border-color: #1e3a8a;
+  color: #ffffff;
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.er-exam-palette-cell.is-current.is-marked {
+  box-shadow: inset 0 -5px 0 #f59e0b, inset 0 0 0 1px #ffffff;
+}
+
+.er-exam-palette-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.er-exam-palette-legend span::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.35);
+  background: #e5e7eb;
+}
+
+.er-exam-palette-legend .is-answered::before {
+  background: #15803d;
+}
+
+.er-exam-palette-legend .is-marked::before {
+  background: #f59e0b;
+}
+
+.er-exam-palette-legend .is-both::before {
+  background: #15803d;
+  box-shadow: inset 0 -3px 0 #f59e0b;
+}
+
+/* Anytime submit (like the JAMB Submit button): solid green, always
+   available except on the final question, which keeps its primary slot. */
+.er-exam-submit-anytime {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #14532d;
+  background: #15803d;
+  color: #ffffff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.er-exam-submit-anytime:hover:not(:disabled) {
+  background: #166534;
+}
+
+.er-exam-submit-anytime:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* On-screen JAMB eight-key pad (A-E/P/N/S/R), fixed clear of the paper. */
+.er-exam-jamb-pad {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 60;
+  width: min(300px, calc(100vw - 24px));
+  background: #0f172a;
+  color: #ffffff;
+  border: 1px solid #1e293b;
+  border-radius: 14px;
+  padding: 10px;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45);
+}
+
+.er-exam-jamb-pad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.er-exam-jamb-pad-head button {
+  display: inline-flex;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.er-exam-jamb-pad-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.er-exam-jamb-pad-grid button {
+  min-height: 44px;
+  border-radius: 9px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.er-exam-jamb-pad-grid button:hover:not(:disabled) {
+  background: #334155;
+}
+
+.er-exam-jamb-pad-grid button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.er-exam-jamb-pad-grid button.is-selected {
+  background: #15803d;
+  border-color: #22c55e;
+}
+
+.er-exam-jamb-pad-grid button.er-exam-jamb-pad-submit {
+  background: #9f2d20;
+  border-color: #7f1d1d;
+}
+
+.er-exam-jamb-pad-grid button.er-exam-jamb-pad-submit:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.er-exam-jamb-pad-hint {
+  margin: 8px 2px 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
+@media (max-width: 480px) {
+  .er-exam-jamb-pad {
+    right: 8px;
+    bottom: 8px;
+  }
+}

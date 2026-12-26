@@ -6,11 +6,11 @@ export type CbtShortcutAction =
   | { type: 'submit' }
   | { type: 'calculator' };
 
-/** A-D answers, N/P navigation, R review, S submit prompt, Y calculator. */
+/** A-E answers, N/P navigation, R review, S submit prompt, Y calculator. */
 export function resolveCbtShortcut(key: string, calculatorAllowed: boolean): CbtShortcutAction | null {
   const normalized = key.toLowerCase();
-  if (/^[a-d]$/.test(normalized)) return { type: 'answer', option: normalized.charCodeAt(0) - 97 };
-  if (/^[1-4]$/.test(key)) return { type: 'answer', option: Number(key) - 1 };
+  if (/^[a-e]$/.test(normalized)) return { type: 'answer', option: normalized.charCodeAt(0) - 97 };
+  if (/^[1-5]$/.test(key)) return { type: 'answer', option: Number(key) - 1 };
   if (normalized === 'n' || key === 'ArrowRight') return { type: 'next' };
   if (normalized === 'p' || key === 'ArrowLeft') return { type: 'previous' };
   if (normalized === 'r') return { type: 'review' };
