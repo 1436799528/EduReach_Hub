@@ -1,0 +1,80 @@
+# Staging verification.
+#
+# Production stays on Netlify (docs/DEPLOYMENT_DECISION.md). The hosted staging
+# environment is the Vercel project `edureach-hub-staging`, pointed at the
+# staging Supabase project (`EduReach-Hub-Staging`). This workflow proves, on a
+# schedule and on demand, that (a) the secrets wired for staging really name
+# the staging project — never production — and (b) the deployed staging site
+# answers its health endpoints.
+#
+# Secrets (repository secrets, staging-scoped names only — this workflow must
+# never read the production secret names):
+#   STAGING_VITE_SUPABASE_URL / STAGING_VITE_SUPABASE_PUBLISHABLE_KEY
+#   STAGING_SUPABASE_SERVICE_ROLE_KEY
+# The three STAGING_* secrets are REQUIRED (set by the operator
+# 2026-12-26): the contract runs strict, with no unconfigured tolerance, so a
+# deleted or emptied secret turns the job red, and a wrong-project
+# reference ALWAYS fails.
+#
+# Readiness is reported verbatim but is not fatal unless the workflow is run
+# with strict_ready=true: staging schema gaps (e.g. migration-ledger replay)
+# are tracked in docs/operations/STAGING_ENVIRONMENT.md, not hidden here.
+name: Staging verification
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Staging origin to probe
+        required: false
+        default: https://edureach-hub-staging.vercel.app
+      strict_ready:
+        description: Fail when /api/health/ready is not 200
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: staging-verification
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Staging environment contract
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.STAGING_VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          EDUREACH_SITE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
+        run: npm run staging:check -- --env-only
+
+      - name: Probe the deployed staging site
+        env:
+          BASE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
+          STRICT: ${{ inputs.strict_ready }}
+          VITE_SUPABASE_URL: ${{ secrets.STAGING_VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          EDUREACH_SITE_URL: ${{ inputs.base_url || 'https://edureach-hub-staging.vercel.app' }}
+        run: |
+          ARGS=(--url "$BASE_URL")
+          if [ "$STRICT" = "true" ]; then ARGS+=(--strict-ready); fi
+          npm run staging:check "${ARGS[@]}" || {
+            echo "::error::Staging probe failed for $BASE_URL (see output above)."
+            exit 1
+          }

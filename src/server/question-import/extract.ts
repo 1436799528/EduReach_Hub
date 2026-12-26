@@ -48,7 +48,12 @@ export type ExtractedItem = {
   sourceRegion: SourceRegion | null;
   diagramRegions: SourceRegion[];
   isManualTranscription: boolean;
-  questionVerificationStatus: 'ocr_extracted' | 'needs_correction' | 'manual_transcription_pending' | 'human_verified' | 'approved_for_publication';
+  questionVerificationStatus:
+    | 'ocr_extracted'
+    | 'needs_correction'
+    | 'manual_transcription_pending'
+    | 'human_verified'
+    | 'approved_for_publication';
   originalOcrExtraction: Record<string, unknown>;
 };
 
@@ -217,10 +222,17 @@ export function classifyPdfPage(
   if (detectedMarkers > 0) return 'question';
   const compactText = text.replace(/\s+/g, ' ').trim();
   if (compactText.length < 24) return 'unreadable';
-  if (/\b(?:instructions? to candidates|answer all|time allowed|duration|do not open|write your name)\b/i.test(compactText)) return 'instruction';
-  if (/\b(?:end of questions|this is the end|turn over|thank you|disclaimer|malpractice)\b/i.test(compactText)) return 'end_matter';
+  if (
+    /\b(?:instructions? to candidates|answer all|time allowed|duration|do not open|write your name)\b/i.test(
+      compactText,
+    )
+  )
+    return 'instruction';
+  if (/\b(?:end of questions|this is the end|turn over|thank you|disclaimer|malpractice)\b/i.test(compactText))
+    return 'end_matter';
   if (pageNumber === 1 && /\b(?:waec|west african|physics|objective)\b/i.test(compactText)) return 'cover';
-  if (/\b(?:advertisement|contact us|visit our website|follow us|myschoolbrod\.com)\b/i.test(compactText)) return 'advertisement';
+  if (/\b(?:advertisement|contact us|visit our website|follow us|myschoolbrod\.com)\b/i.test(compactText))
+    return 'advertisement';
   // Position alone cannot establish that a page contains questions. Preserve
   // unexplained interstitial pages for manual review instead of misclassifying.
   return fallsBetweenQuestionPages ? 'unreadable' : 'instruction';
@@ -258,7 +270,10 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
     return { ...page, extractionText: content };
   });
   const pageText = pageContents
-    .map((page) => `\n[[PDF_PAGE:${page.page};CONFIDENCE:${page.confidence ?? 'null'};OCR:${page.ocrUsed ? '1' : '0'}]]\n${page.extractionText}`)
+    .map(
+      (page) =>
+        `\n[[PDF_PAGE:${page.page};CONFIDENCE:${page.confidence ?? 'null'};OCR:${page.ocrUsed ? '1' : '0'}]]\n${page.extractionText}`,
+    )
     .join('\n');
   const inheritedInstructions = pageResult.pages
     .flatMap((page) => page.text.split(/\r?\n/))
@@ -267,23 +282,35 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
   const items = parseProse(pageText, inheritedInstructions);
   const warnings = [...pageResult.warnings];
   if (!items.length) {
-    warnings.push('No numbered questions were segmented. The source paper remains available for manual page-by-page review.');
+    warnings.push(
+      'No numbered questions were segmented. The source paper remains available for manual page-by-page review.',
+    );
   }
   for (const item of items) {
     const pageDiagnostics = pageResult.pages.find((page) => page.page === item.sourcePage);
-    const matchedRegion = pageDiagnostics?.questionRegions.find((entry) => entry.questionNumber === item.sourceQuestionNumber)?.region;
+    const matchedRegion = pageDiagnostics?.questionRegions.find(
+      (entry) => entry.questionNumber === item.sourceQuestionNumber,
+    )?.region;
     item.sourceRegion = matchedRegion || null;
     if (item.ocrUsed && !item.sourceRegion) {
-      item.extractionWarnings.push('No reliable OCR bounding box was found for this question marker; use the full source page and select a region manually.');
+      item.extractionWarnings.push(
+        'No reliable OCR bounding box was found for this question marker; use the full source page and select a region manually.',
+      );
     }
     if (pageDiagnostics) {
-      item.extractionWarnings.push(...pageDiagnostics.warnings.filter((warning) => !warning.includes('contains raster imagery')));
+      item.extractionWarnings.push(
+        ...pageDiagnostics.warnings.filter((warning) => !warning.includes('contains raster imagery')),
+      );
       if (item.visualReference && pageDiagnostics.hasRasterImages) {
-        item.extractionWarnings.push(`A diagram or other visual is referenced on source page ${item.sourcePage}; inspect the original page before approval.`);
+        item.extractionWarnings.push(
+          `A diagram or other visual is referenced on source page ${item.sourcePage}; inspect the original page before approval.`,
+        );
       }
     }
     if (item.ocrUsed) {
-      item.extractionWarnings.push('Confirm the complete question and options against the source page before approval.');
+      item.extractionWarnings.push(
+        'Confirm the complete question and options against the source page before approval.',
+      );
     }
     if (item.visualReference) {
       item.extractionWarnings.push(
@@ -299,15 +326,22 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
     }))
     .filter((entry) => entry.count > 0);
   const questionMarkersDetected = markerPages.reduce((sum, entry) => sum + entry.count, 0);
-  const sourceNumbers = new Set(items.map((item) => item.sourceQuestionNumber).filter((number): number is string => Boolean(number)));
+  const sourceNumbers = new Set(
+    items.map((item) => item.sourceQuestionNumber).filter((number): number is string => Boolean(number)),
+  );
   const candidateFingerprints = new Set<string>();
   let duplicateCandidates = 0;
   let structurallyComplete = 0;
   for (const item of items) {
-    const fingerprint = item.questionText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const fingerprint = item.questionText
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
     if (fingerprint && candidateFingerprints.has(fingerprint)) duplicateCandidates += 1;
     else if (fingerprint) candidateFingerprints.add(fingerprint);
-    const optionsComplete = item.questionType !== 'mcq' || [item.optionA, item.optionB, item.optionC, item.optionD].every((option) => option.trim());
+    const optionsComplete =
+      item.questionType !== 'mcq' ||
+      [item.optionA, item.optionB, item.optionC, item.optionD].every((option) => option.trim());
     if (item.sourceQuestionNumber && item.questionText.trim().length >= 8 && optionsComplete && item.sourcePage) {
       structurallyComplete += 1;
     }
@@ -318,12 +352,16 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
   // leave a page looking balanced despite a real omission.
   const candidatesByPage = new Map<number, number>();
   for (const item of items) {
-    if (item.sourcePage !== null) candidatesByPage.set(item.sourcePage, (candidatesByPage.get(item.sourcePage) || 0) + 1);
+    if (item.sourcePage !== null)
+      candidatesByPage.set(item.sourcePage, (candidatesByPage.get(item.sourcePage) || 0) + 1);
   }
   const unresolvedPages = markerPages
     .filter((entry) => (candidatesByPage.get(entry.page) || 0) < entry.count)
     .map((entry) => entry.page);
-  const numericQuestionNumbers = [...sourceNumbers].map(Number).filter(Number.isInteger).sort((a, b) => a - b);
+  const numericQuestionNumbers = [...sourceNumbers]
+    .map(Number)
+    .filter(Number.isInteger)
+    .sort((a, b) => a - b);
   const missingQuestionNumbers: number[] = [];
   if (numericQuestionNumbers.length > 1) {
     for (let number = numericQuestionNumbers[0]; number < numericQuestionNumbers.at(-1)!; number += 1) {
@@ -339,7 +377,9 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
     unresolvedMarkers: Math.max(0, questionMarkersDetected - items.length),
     unresolvedPages,
     missingQuestionNumbers,
-    missingOptions: items.filter((item) => [item.optionA, item.optionB, item.optionC, item.optionD].some((option) => !option.trim())).length,
+    missingOptions: items.filter((item) =>
+      [item.optionA, item.optionB, item.optionC, item.optionD].some((option) => !option.trim()),
+    ).length,
     diagramCandidates: items.filter((item) => item.visualReference).length,
     humanCorrectionCandidates: items.filter((item) => item.ocrUsed || item.extractionWarnings.length > 0).length,
   };
@@ -356,17 +396,24 @@ async function extractPdf(buffer: Buffer): Promise<Extraction> {
     const text = page.text;
     const detectedMarkers = markerPages.find((entry) => entry.page === page.page)?.count ?? 0;
     const pageFallsBetweenQuestionPages = Boolean(
-      hasObjectiveStart && firstQuestionPage !== undefined && lastQuestionPage !== undefined &&
-      page.page > firstQuestionPage && page.page < lastQuestionPage,
+      hasObjectiveStart &&
+      firstQuestionPage !== undefined &&
+      lastQuestionPage !== undefined &&
+      page.page > firstQuestionPage &&
+      page.page < lastQuestionPage,
     );
     const classification = classifyPdfPage(page.page, text, detectedMarkers, pageFallsBetweenQuestionPages);
     const extractedQuestions = candidatesByPage.get(page.page) || 0;
     const diagnosticWarnings = [...page.warnings];
     if (detectedMarkers > extractedQuestions) {
-      diagnosticWarnings.push(`OCR found ${detectedMarkers} question-like markers but segmented ${extractedQuestions} candidates on this page; reconcile the unmatched content against the original.`);
+      diagnosticWarnings.push(
+        `OCR found ${detectedMarkers} question-like markers but segmented ${extractedQuestions} candidates on this page; reconcile the unmatched content against the original.`,
+      );
     }
     if (pageFallsBetweenQuestionPages && detectedMarkers === 0 && classification === 'unreadable') {
-      diagnosticWarnings.push('This page falls between pages with question markers but has no readable question marker or clear page classification; inspect it for a continuation.');
+      diagnosticWarnings.push(
+        'This page falls between pages with question markers but has no readable question marker or clear page classification; inspect it for a continuation.',
+      );
     }
     return {
       page: page.page,
@@ -1361,7 +1408,9 @@ function fromParts(input: {
     sectionInstruction: null,
     questionInstruction: null,
     marks: null,
-    visualReference: /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown)\b/i.test(input.questionText),
+    visualReference: /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown)\b/i.test(
+      input.questionText,
+    ),
     extractionWarnings: [],
     sourceRegion: null,
     diagramRegions: [],
@@ -1369,8 +1418,12 @@ function fromParts(input: {
     questionVerificationStatus: 'ocr_extracted',
     originalOcrExtraction: {
       questionText: String(input.questionText || '').trim(),
-      optionA: options[0] || '', optionB: options[1] || '', optionC: options[2] || '', optionD: options[3] || '',
-      optionE: options[4] || null, rawText: '',
+      optionA: options[0] || '',
+      optionB: options[1] || '',
+      optionC: options[2] || '',
+      optionD: options[3] || '',
+      optionE: options[4] || null,
+      rawText: '',
     },
   };
 }
@@ -1525,7 +1578,8 @@ function normalizeText(value: string): string {
 function splitEmbeddedQuestionMarkers(lines: string[]): string[] {
   const output: string[] = [];
   let previousNumber = 0;
-  const plausibleQuestionStart = /^(?:which|what|the|a|an|in|when|if|calculate|determine|find|given|state|describe|how|why|from|for|as|use|identify|select)\b/i;
+  const plausibleQuestionStart =
+    /^(?:which|what|the|a|an|in|when|if|calculate|determine|find|given|state|describe|how|why|from|for|as|use|identify|select)\b/i;
   const markerPattern = /(?:^|\s)([|¦]?\s*)(\d{1,3})(?:\s*[.,)]\s*|\s+)/g;
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -1585,7 +1639,9 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
   const lines = splitEmbeddedQuestionMarkers(answerSplit.lines);
   const keyed = answerSplit.keyed;
   const drafts: Draft[] = [];
-  const objectivePaper = /\b(?:objective test|objective questions|multiple.choice|choose one letter)\b/i.test(text.slice(0, 8000));
+  const objectivePaper = /\b(?:objective test|objective questions|multiple.choice|choose one letter)\b/i.test(
+    text.slice(0, 8000),
+  );
   const paperInstructions: string[] = inheritedPaperInstruction ? [inheritedPaperInstruction] : [];
   const sectionInstructions: string[] = [];
   let current: Draft | null = null;
@@ -1621,7 +1677,9 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
       if (match[1] >= 'F') inlineExtra = true;
       if (inlineCount >= 5 && inlineExtra) break;
     }
-    const extraOptionLine: boolean = Boolean(current && current.options.size >= 4 && /^\(?[F-Z]\)?\s*[.)\]:-]\s+/.test(line));
+    const extraOptionLine: boolean = Boolean(
+      current && current.options.size >= 4 && /^\(?[F-Z]\)?\s*[.)\]:-]\s+/.test(line),
+    );
     const excessiveInlineOptions: boolean = inlineCount >= 5 && inlineExtra;
     const optionOverflow: boolean = extraOptionLine || excessiveInlineOptions;
     if (optionOverflow && !currentPageOcr) {
@@ -1631,7 +1689,9 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
       );
     }
     if (optionOverflow && current && !QUESTION_LINE.test(line)) {
-      current.extractionWarnings.push('OCR detected more than five apparent options; verify the source and edit the question manually.');
+      current.extractionWarnings.push(
+        'OCR detected more than five apparent options; verify the source and edit the question manually.',
+      );
       current.raw.push(line);
       continue;
     }
@@ -1644,7 +1704,11 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
       continue;
     }
 
-    if (/^(?:instructions?|read carefully|answer all|do not open|use the following|write your answers|each question is followed|give only one answer)/i.test(line)) {
+    if (
+      /^(?:instructions?|read carefully|answer all|do not open|use the following|write your answers|each question is followed|give only one answer)/i.test(
+        line,
+      )
+    ) {
       if (current) current.questionInstruction.push(line);
       else if (sectionTopic) sectionInstructions.push(line);
       else paperInstructions.push(line);
@@ -1663,7 +1727,8 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
 
     const markerPrefixRemoved = /^[|¦]\s*(?=\d{1,3}(?:[.,)]|\s))/u.test(line);
     const questionLine = line.replace(/^[|¦]\s*(?=\d{1,3}(?:[.,)]|\s))/u, '');
-    const question = QUESTION_LINE.exec(questionLine) || (currentPageOcr ? /^(\d{1,3})\s+(.+)$/.exec(questionLine) : null);
+    const question =
+      QUESTION_LINE.exec(questionLine) || (currentPageOcr ? /^(\d{1,3})\s+(.+)$/.exec(questionLine) : null);
     const markerPunctuationMissing = Boolean(question && currentPageOcr && !QUESTION_LINE.test(questionLine));
     if (question) {
       const number = Number(question[1]);
@@ -1691,9 +1756,15 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
           ocrConfidence: currentPageConfidence,
           ocrUsed: currentPageOcr,
           extractionWarnings: [
-            ...(optionOverflow ? ['OCR detected more than five apparent options; verify the source and edit the question manually.'] : []),
-            ...(markerPrefixRemoved ? ['A stray OCR glyph preceded the question number; verify the original marker.'] : []),
-            ...(markerPunctuationMissing ? ['The OCR did not preserve the question-number punctuation; verify it against the source.'] : []),
+            ...(optionOverflow
+              ? ['OCR detected more than five apparent options; verify the source and edit the question manually.']
+              : []),
+            ...(markerPrefixRemoved
+              ? ['A stray OCR glyph preceded the question number; verify the original marker.']
+              : []),
+            ...(markerPunctuationMissing
+              ? ['The OCR did not preserve the question-number punctuation; verify it against the source.']
+              : []),
           ],
           raw: [line],
         };
@@ -1797,13 +1868,16 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
     const questionText = cleanQuestionText(draft.questionLines.join(' '));
     if (!questionText && !options.size) continue;
     const answer = draft.answer || keyed.get(draft.number) || null;
-    const questionType = options.size > 0
-      ? passage
-        ? 'comprehension'
-        : /\b(?:calculate|determine|compute|find the value|what is the value)\b/i.test(questionText)
-          ? 'numerical'
-          : 'mcq'
-      : objectivePaper ? 'mcq' : 'theory';
+    const questionType =
+      options.size > 0
+        ? passage
+          ? 'comprehension'
+          : /\b(?:calculate|determine|compute|find the value|what is the value)\b/i.test(questionText)
+            ? 'numerical'
+            : 'mcq'
+        : objectivePaper
+          ? 'mcq'
+          : 'theory';
     const rawText = draft.raw.join('\n').slice(0, 6000);
     const originalOcrExtraction = {
       questionText,
@@ -1814,19 +1888,28 @@ function parseProse(input: string, inheritedPaperInstruction = ''): ExtractedIte
       optionE: options.get('E') || null,
       rawText,
     };
-    const visualReference = /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown|in the image)\b/i.test(
-      `${questionText}\n${rawText}\n${passage || ''}`,
-    );
+    const visualReference =
+      /\b(?:diagram|figure|fig\.?|table|graph|illustration|shown above|shown below|as shown|in the image)\b/i.test(
+        `${questionText}\n${rawText}\n${passage || ''}`,
+      );
     const extractionWarnings: string[] = [...draft.extractionWarnings];
     if (draft.raw.some((rawLine) => /^\s*\d{1,3}\s*,/.test(rawLine))) {
-      extractionWarnings.push('The OCR rendered a question-number separator as a comma; verify the original numbering.');
+      extractionWarnings.push(
+        'The OCR rendered a question-number separator as a comma; verify the original numbering.',
+      );
     }
     if (!draft.number) extractionWarnings.push('The original question number could not be established.');
     if (draft.sourcePage === null) extractionWarnings.push('The source page could not be established.');
-    if (['mcq', 'numerical', 'comprehension'].includes(questionType) && [options.get('A'), options.get('B'), options.get('C'), options.get('D')].some((option) => !option?.trim())) {
+    if (
+      ['mcq', 'numerical', 'comprehension'].includes(questionType) &&
+      [options.get('A'), options.get('B'), options.get('C'), options.get('D')].some((option) => !option?.trim())
+    ) {
       extractionWarnings.push('One or more expected answer options are missing or unreadable.');
     }
-    if (questionType === 'theory') extractionWarnings.push('Theory/practical item retained as theory; it is not eligible for auto-marked MCQ publication.');
+    if (questionType === 'theory')
+      extractionWarnings.push(
+        'Theory/practical item retained as theory; it is not eligible for auto-marked MCQ publication.',
+      );
     items.push({
       sourceIndex: items.length + 1,
       questionText,

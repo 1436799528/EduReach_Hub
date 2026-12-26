@@ -158,3 +158,25 @@ functional gain.
 4. Record the outcome by changing the Status line of this document.
 
 Deployment is now **Netlify-only**, with the deploy trigger unverified.
+
+## Update — 26 December 2026 (staging environment created)
+
+A hosted staging environment now exists, on Vercel — deliberately **not** a
+second production target, which is what the 19 November retirement above was
+about:
+
+- Vercel project `edureach-hub-staging` (git-linked to this repository) hosts
+  staging only: `api/index.ts` adapts the same Express app for Vercel's
+  runtime, `vercel.json` routes `/api/*` to it and forbids indexing
+  (`X-Robots-Tag: noindex`), and every variable on that project points at the
+  staging Supabase project (`kilkvajanoesqtzclsrs`). Production keys must
+  never be set there; `npm run staging:check` fails closed if the staging
+  project reference appears in a staging configuration.
+- Production is unchanged: Netlify builds `main`, the daily newsroom job and
+  `public/_headers` stay Netlify's, and promotion remains "merge to `main`".
+  Nothing in this update reopens the production-platform question; the
+  table above still describes production correctly. The other Vercel
+  projects (`edu-reach-hub-qxsw`, `edureach-hub-backend`) belong to a
+  different repository/integration and remain untouched.
+- Full inventory, verification commands and outstanding items:
+  `docs/operations/STAGING_ENVIRONMENT.md`.

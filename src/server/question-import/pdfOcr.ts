@@ -57,9 +57,7 @@ type PdfExtractionResult = {
 const require = createRequire(path.resolve(process.cwd(), 'package.json'));
 
 export function hasUsablePdfTextLayer(value: string): boolean {
-  const words = value
-    .toLowerCase()
-    .match(/[a-z0-9]+(?:['’][a-z0-9]+)?/g) || [];
+  const words = value.toLowerCase().match(/[a-z0-9]+(?:['’][a-z0-9]+)?/g) || [];
   const alphanumericCount = value.replace(/[^a-z0-9]/gi, '').length;
   if (alphanumericCount < MIN_TEXT_CHARS || words.length < MIN_TEXT_WORDS) return false;
   const uniqueRatio = new Set(words).size / words.length;
@@ -104,7 +102,13 @@ export function orderPdfTextItems(items: PdfTextItem[], pageWidth: number, pageH
     }
     return lines
       .sort((a, b) => a.y - b.y)
-      .map((line) => line.values.sort((a, b) => a.x - b.x).map((item) => item.text).join(' ').trim())
+      .map((line) =>
+        line.values
+          .sort((a, b) => a.x - b.x)
+          .map((item) => item.text)
+          .join(' ')
+          .trim(),
+      )
       .filter(Boolean);
   };
   if (split === null) return toLines(placed).join('\n');
@@ -123,20 +127,20 @@ export function orderPdfTextItems(items: PdfTextItem[], pageWidth: number, pageH
   const topSpan = spanning.filter((item) => item.y < pageHeight * 0.16);
   const bottomSpan = spanning.filter((item) => item.y > pageHeight * 0.84);
   const middleSpan = spanning.filter((item) => item.y >= pageHeight * 0.16 && item.y <= pageHeight * 0.84);
-  return [
-    ...toLines(topSpan),
-    ...leftLines,
-    ...toLines(middleSpan),
-    ...rightLines,
-    ...toLines(bottomSpan),
-  ].join('\n') || spanLines.join('\n');
+  return (
+    [...toLines(topSpan), ...leftLines, ...toLines(middleSpan), ...rightLines, ...toLines(bottomSpan)].join('\n') ||
+    spanLines.join('\n')
+  );
 }
 
 /** Rebuild Tesseract line blocks in visual reading order, respecting columns. */
 export function orderOcrLines(lines: TextBlockLine[], pageWidth: number, pageHeight: number): string {
   const valid = lines.filter((line) => line.text.trim() && line.bbox.x1 > line.bbox.x0 && line.bbox.y1 > line.bbox.y0);
   if (!valid.length) return '';
-  const split = findTextGutter(valid.map((line) => ({ x0: line.bbox.x0, x1: line.bbox.x1 })), pageWidth);
+  const split = findTextGutter(
+    valid.map((line) => ({ x0: line.bbox.x0, x1: line.bbox.x1 })),
+    pageWidth,
+  );
   const sortedLines = (source: TextBlockLine[]) =>
     [...source].sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0).map((line) => line.text.trim());
   if (split === null) return sortedLines(valid).join('\n');
@@ -178,7 +182,8 @@ export function orderOcrTsv(tsv: string, pageWidth: number, pageHeight: number):
       height <= 0 ||
       x0 > pageWidth * 1.05 ||
       y0 > pageHeight * 1.05
-    ) continue;
+    )
+      continue;
     words.push({
       text,
       confidence: Number.isFinite(confidence) ? confidence : 0,
@@ -207,9 +212,16 @@ export function orderOcrTsv(tsv: string, pageWidth: number, pageHeight: number):
     (questionWords.length ? questionWords : words).map(({ bbox }) => ({ x0: bbox.x0, x1: bbox.x1 })),
     pageWidth,
   );
-  const textFor = (row: OcrWord[]) => row.map((word) => word.text).join(' ').replace(/\s+/g, ' ').trim();
+  const textFor = (row: OcrWord[]) =>
+    row
+      .map((word) => word.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   const isPageFurniture = (text: string) =>
-    /^(?:[&@{}]*\s*)?(?:FROM\s+)?WWW\.MYSCHOOLBROD\.COM\.NG\b|^(?:[&@{}]*\s*)?MYSCHOOLBROD\b|^FOR ENQUIRIES\b|^INFO@MYSCHOOLBROD\.COM\.NG\b|^\d{1,2}\s*\/\s*15$/i.test(text.trim());
+    /^(?:[&@{}]*\s*)?(?:FROM\s+)?WWW\.MYSCHOOLBROD\.COM\.NG\b|^(?:[&@{}]*\s*)?MYSCHOOLBROD\b|^FOR ENQUIRIES\b|^INFO@MYSCHOOLBROD\.COM\.NG\b|^\d{1,2}\s*\/\s*15$/i.test(
+      text.trim(),
+    );
   const prelude = orderedRows
     .filter((row) => rowY(row) < firstQuestionY)
     .sort((a, b) => rowY(a) - rowY(b))
@@ -237,10 +249,15 @@ export function orderOcrTsv(tsv: string, pageWidth: number, pageHeight: number):
     }
     if (centerWords.length) {
       const centerText = textFor(centerWords);
-      if (centerText && !/^[|¦_~.\-–—]+$/.test(centerText) && !isPageFurniture(centerText)) spanning.push({ y: rowY(row), text: centerText });
+      if (centerText && !/^[|¦_~.\-–—]+$/.test(centerText) && !isPageFurniture(centerText))
+        spanning.push({ y: rowY(row), text: centerText });
     }
   }
-  const sortRows = (items: Array<{ y: number; text: string }>) => items.sort((a, b) => a.y - b.y).map((item) => item.text).filter(Boolean);
+  const sortRows = (items: Array<{ y: number; text: string }>) =>
+    items
+      .sort((a, b) => a.y - b.y)
+      .map((item) => item.text)
+      .filter(Boolean);
   return [...prelude, ...sortRows(left), ...sortRows(spanning), ...sortRows(right)].join('\n');
 }
 
@@ -287,26 +304,50 @@ export function questionRegionsFromTsv(
     words.push({ text, x0: x + offsetX, y0: y + offsetY, x1: x + w + offsetX, y1: y + h + offsetY, confidence });
     lines.set(key, words);
   }
-  const ordered = [...lines.values()].map((words) => words.sort((a, b) => a.x0 - b.x0)).sort((a, b) => a[0].y0 - b[0].y0);
+  const ordered = [...lines.values()]
+    .map((words) => words.sort((a, b) => a.x0 - b.x0))
+    .sort((a, b) => a[0].y0 - b[0].y0);
   const markerLines = ordered.flatMap((words) => {
-    const text = words.map((word) => word.text).join(' ').replace(/\s+/g, ' ').trim();
+    const text = words
+      .map((word) => word.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     const marker = /^(?:Q(?:UESTION)?\s*)?(\d{1,3})\s*[.)](?:\s|$)/i.exec(text);
     if (!marker) return [];
-    return [{ number: String(Number(marker[1])), words, y0: Math.min(...words.map((word) => word.y0)), y1: Math.max(...words.map((word) => word.y1)), x0: Math.min(...words.map((word) => word.x0)), x1: Math.max(...words.map((word) => word.x1)) }];
+    return [
+      {
+        number: String(Number(marker[1])),
+        words,
+        y0: Math.min(...words.map((word) => word.y0)),
+        y1: Math.max(...words.map((word) => word.y1)),
+        x0: Math.min(...words.map((word) => word.x0)),
+        x1: Math.max(...words.map((word) => word.x1)),
+      },
+    ];
   });
   if (!markerLines.length) return [];
 
   const allBoxes = ordered.flat().filter((word) => word.y0 >= offsetY && word.y1 <= offsetY + height);
-  const gutter = offset.singleColumn ? null : findTextGutter(allBoxes.map((word) => ({ x0: word.x0, x1: word.x1 })), pageWidth);
-  const columnFor = (marker: (typeof markerLines)[number]) => gutter !== null && (marker.x0 + marker.x1) / 2 >= gutter ? 'right' : 'left';
+  const gutter = offset.singleColumn
+    ? null
+    : findTextGutter(
+        allBoxes.map((word) => ({ x0: word.x0, x1: word.x1 })),
+        pageWidth,
+      );
+  const columnFor = (marker: (typeof markerLines)[number]) =>
+    gutter !== null && (marker.x0 + marker.x1) / 2 >= gutter ? 'right' : 'left';
   const result: QuestionSourceRegion[] = [];
   for (const marker of markerLines) {
     const column = columnFor(marker);
     const next = markerLines.find((candidate) => columnFor(candidate) === column && candidate.y0 > marker.y0);
     const y0 = Math.max(0, marker.y0);
-    const wordsInBand = allBoxes.filter((word) =>
-      (gutter === null || (column === 'left' ? (word.x0 + word.x1) / 2 < gutter : (word.x0 + word.x1) / 2 >= gutter)) &&
-      word.y0 >= y0 && word.y0 < (next?.y0 ?? pageHeight),
+    const wordsInBand = allBoxes.filter(
+      (word) =>
+        (gutter === null ||
+          (column === 'left' ? (word.x0 + word.x1) / 2 < gutter : (word.x0 + word.x1) / 2 >= gutter)) &&
+        word.y0 >= y0 &&
+        word.y0 < (next?.y0 ?? pageHeight),
     );
     if (!wordsInBand.length) continue;
     const x0 = Math.max(0, Math.min(...wordsInBand.map((word) => word.x0)));
@@ -319,7 +360,10 @@ export function questionRegionsFromTsv(
       width: Number(((x1 - x0) / pageWidth).toFixed(5)),
       height: Number(((y1 - y0) / pageHeight).toFixed(5)),
       coordinateSpace: 'normalized_page' as const,
-      confidence: Number.isFinite(marker.words[0].confidence) && marker.words[0].confidence >= 0 ? marker.words[0].confidence : null,
+      confidence:
+        Number.isFinite(marker.words[0].confidence) && marker.words[0].confidence >= 0
+          ? marker.words[0].confidence
+          : null,
       origin: 'ocr' as const,
     };
     result.push({ questionNumber: marker.number, region });
@@ -333,7 +377,10 @@ async function createOcrWorker() {
     DOMMatrix?: unknown;
     ImageData?: unknown;
     Path2D?: unknown;
-    createCanvas: (width: number, height: number) => {
+    createCanvas: (
+      width: number,
+      height: number,
+    ) => {
       width: number;
       height: number;
       getContext: (kind: '2d') => {
@@ -372,7 +419,10 @@ export async function renderPdfPagePreview(buffer: Buffer, pageNumber: number): 
     DOMMatrix?: unknown;
     ImageData?: unknown;
     Path2D?: unknown;
-    createCanvas: (width: number, height: number) => {
+    createCanvas: (
+      width: number,
+      height: number,
+    ) => {
       width: number;
       height: number;
       getContext: (kind: '2d') => CanvasRenderingContext2D;
@@ -410,13 +460,23 @@ export async function renderPdfRegionPreview(
   pageNumber: number,
   region: { x: number; y: number; width: number; height: number; coordinateSpace: 'normalized_page' },
 ): Promise<Buffer> {
-  if (region.coordinateSpace !== 'normalized_page' ||
-      ![region.x, region.y, region.width, region.height].every(Number.isFinite) ||
-      region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 ||
-      region.x + region.width > 1.001 || region.y + region.height > 1.001) throw new Error('Invalid reviewed figure region.');
+  if (
+    region.coordinateSpace !== 'normalized_page' ||
+    ![region.x, region.y, region.width, region.height].every(Number.isFinite) ||
+    region.x < 0 ||
+    region.y < 0 ||
+    region.width <= 0 ||
+    region.height <= 0 ||
+    region.x + region.width > 1.001 ||
+    region.y + region.height > 1.001
+  )
+    throw new Error('Invalid reviewed figure region.');
   const canvasPackage = require('@napi-rs/canvas') as {
     loadImage: (input: Buffer) => Promise<{ width: number; height: number }>;
-    createCanvas: (width: number, height: number) => {
+    createCanvas: (
+      width: number,
+      height: number,
+    ) => {
       getContext: (kind: '2d') => CanvasRenderingContext2D;
       toBuffer: (type: string) => Buffer;
     };
@@ -429,7 +489,8 @@ export async function renderPdfRegionPreview(
   const bottom = Math.min(image.height, Math.ceil((region.y + region.height) * image.height));
   const width = right - left;
   const height = bottom - top;
-  if (width < 2 || height < 2 || width * height > 4_000_000) throw new Error('Reviewed figure crop is outside safe bounds.');
+  if (width < 2 || height < 2 || width * height > 4_000_000)
+    throw new Error('Reviewed figure crop is outside safe bounds.');
   const canvas = canvasPackage.createCanvas(width, height);
   canvas.getContext('2d').drawImage(image as CanvasImageSource, left, top, width, height, 0, 0, width, height);
   return canvas.toBuffer('image/png');
@@ -469,7 +530,9 @@ export async function extractPdfPageText(buffer: Buffer): Promise<PdfExtractionR
     task = pdfjs.getDocument({ data: bytes, useSystemFonts: true, stopAtErrors: false });
     const document = await task.promise;
     if (document.numPages > MAX_OCR_PDF_PAGES) {
-      throw new Error(`This PDF has ${document.numPages} pages; the page limit is ${MAX_OCR_PDF_PAGES}. Split the file before importing.`);
+      throw new Error(
+        `This PDF has ${document.numPages} pages; the page limit is ${MAX_OCR_PDF_PAGES}. Split the file before importing.`,
+      );
     }
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
       const page = await document.getPage(pageNumber);
@@ -506,13 +569,19 @@ export async function extractPdfPageText(buffer: Buffer): Promise<PdfExtractionR
         const ocrData = result.data as unknown as { confidence?: number; text?: string; tsv?: string };
         questionRegions = questionRegionsFromTsv(ocrData.tsv || '', canvas.width, canvas.height);
         const fullPageText = orderOcrTsv(ocrData.tsv || '', canvas.width, canvas.height) || ocrData.text || '';
-        const questionStart = /now\s+answer\s+(?:the\s+)?following\s+questions\s*\.?/i.exec(ocrData.text || fullPageText);
+        const questionStart = /now\s+answer\s+(?:the\s+)?following\s+questions\s*\.?/i.exec(
+          ocrData.text || fullPageText,
+        );
         const startsObjectiveSection = Boolean(questionStart);
         if (startsObjectiveSection) objectiveSectionStarted = true;
         const pageQuestionMarkerCount = (fullPageText.match(/^\s*\d{1,3}\s*[.,)]\s+\S/gm) || []).length;
-        const useColumnCrops = Boolean(ocrRuntime && objectiveSectionStarted && (startsObjectiveSection || pageQuestionMarkerCount >= 2));
+        const useColumnCrops = Boolean(
+          ocrRuntime && objectiveSectionStarted && (startsObjectiveSection || pageQuestionMarkerCount >= 2),
+        );
         if (useColumnCrops) {
-          const anchorY = startsObjectiveSection ? tsvPhraseTop(ocrData.tsv || '', /now\s+answer\s+(?:the\s+)?following\s+questions/i) : null;
+          const anchorY = startsObjectiveSection
+            ? tsvPhraseTop(ocrData.tsv || '', /now\s+answer\s+(?:the\s+)?following\s+questions/i)
+            : null;
           const cropTop = Math.max(0, Math.min(canvas.height - 1, anchorY === null ? 0 : Math.ceil(anchorY + 32)));
           const cropHeight = canvas.height - cropTop;
           const splitX = Math.floor(canvas.width / 2);
@@ -520,7 +589,17 @@ export async function extractPdfPageText(buffer: Buffer): Promise<PdfExtractionR
           const recognizeColumn = async (x: number, cropWidth: number) => {
             const columnCanvas = ocrRuntime!.canvasPackage.createCanvas(cropWidth, cropHeight);
             const context = columnCanvas.getContext('2d') as unknown as CanvasRenderingContext2D;
-            context.drawImage(canvas as unknown as CanvasImageSource, x, cropTop, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+            context.drawImage(
+              canvas as unknown as CanvasImageSource,
+              x,
+              cropTop,
+              cropWidth,
+              cropHeight,
+              0,
+              0,
+              cropWidth,
+              cropHeight,
+            );
             await ocrRuntime!.worker.setParameters({ tessedit_pageseg_mode: ocrRuntime!.tesseract.PSM.SINGLE_COLUMN });
             const columnResult = await ocrRuntime!.worker.recognize(
               columnCanvas.toBuffer('image/png'),
@@ -531,7 +610,11 @@ export async function extractPdfPageText(buffer: Buffer): Promise<PdfExtractionR
             columnCanvas.width = 0;
             columnCanvas.height = 0;
             const regions = questionRegionsFromTsv(data.tsv || '', cropWidth, cropHeight, {
-              x, y: cropTop, pageWidth: canvas.width, pageHeight: canvas.height, singleColumn: true,
+              x,
+              y: cropTop,
+              pageWidth: canvas.width,
+              pageHeight: canvas.height,
+              singleColumn: true,
             });
             return {
               text: orderOcrTsv(data.tsv || '', cropWidth, cropHeight) || data.text || '',
@@ -540,44 +623,73 @@ export async function extractPdfPageText(buffer: Buffer): Promise<PdfExtractionR
             };
           };
           const leftColumn = await recognizeColumn(0, Math.min(canvas.width, splitX + overlap));
-          const rightColumn = await recognizeColumn(Math.max(0, splitX - overlap), canvas.width - Math.max(0, splitX - overlap));
+          const rightColumn = await recognizeColumn(
+            Math.max(0, splitX - overlap),
+            canvas.width - Math.max(0, splitX - overlap),
+          );
           const regionByNumber = new Map<string, QuestionSourceRegion>();
           for (const region of [...leftColumn.regions, ...rightColumn.regions]) {
             const previous = regionByNumber.get(region.questionNumber);
-            if (!previous || (region.region.confidence ?? -1) > (previous.region.confidence ?? -1)) regionByNumber.set(region.questionNumber, region);
+            if (!previous || (region.region.confidence ?? -1) > (previous.region.confidence ?? -1))
+              regionByNumber.set(region.questionNumber, region);
           }
-          questionRegions = [...regionByNumber.values()].sort((a, b) => Number(a.questionNumber) - Number(b.questionNumber));
+          questionRegions = [...regionByNumber.values()].sort(
+            (a, b) => Number(a.questionNumber) - Number(b.questionNumber),
+          );
           await ocrRuntime.worker.setParameters({ tessedit_pageseg_mode: ocrRuntime.tesseract.PSM.AUTO });
           const prelude = startsObjectiveSection
             ? (ocrData.text || fullPageText).slice(0, questionStart!.index + questionStart![0].length)
             : '';
           pageText = [prelude, leftColumn.text, rightColumn.text].filter(Boolean).join('\n');
-          const confidences = [leftColumn.confidence, rightColumn.confidence].filter((value): value is number => value !== null);
-          confidence = confidences.length ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length : null;
-          pageWarnings.push(`Two-column OCR was applied to source page ${pageNumber}; compare line breaks and choices with the original.`);
+          const confidences = [leftColumn.confidence, rightColumn.confidence].filter(
+            (value): value is number => value !== null,
+          );
+          confidence = confidences.length
+            ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
+            : null;
+          pageWarnings.push(
+            `Two-column OCR was applied to source page ${pageNumber}; compare line breaks and choices with the original.`,
+          );
         } else {
           pageText = fullPageText;
           confidence = Number.isFinite(ocrData.confidence) ? ocrData.confidence! : null;
         }
         ocrUsed = true;
-        pageWarnings.push(`OCR was used on source page ${pageNumber}; compare wording, symbols and options with the original.`);
+        pageWarnings.push(
+          `OCR was used on source page ${pageNumber}; compare wording, symbols and options with the original.`,
+        );
         if (hasTextLayer && pageContainsQuestions) {
           pageText = `${text}\n${pageText}`;
-          pageWarnings.push(`Native text and OCR overlap on source page ${pageNumber}; verify and de-duplicate repeated text.`);
+          pageWarnings.push(
+            `Native text and OCR overlap on source page ${pageNumber}; verify and de-duplicate repeated text.`,
+          );
         }
         if (confidence !== null && confidence < OCR_LOW_CONFIDENCE) {
           pageWarnings.push(`Low OCR confidence (${confidence.toFixed(1)}%) on source page ${pageNumber}.`);
         }
         if (pageText.replace(/[^a-z0-9]/gi, '').length < MIN_TEXT_CHARS) {
-          pageWarnings.push(`OCR found little readable text on source page ${pageNumber}; account for this page during reconciliation.`);
+          pageWarnings.push(
+            `OCR found little readable text on source page ${pageNumber}; account for this page during reconciliation.`,
+          );
         }
         canvas.width = 0;
         canvas.height = 0;
       }
       if (hasRasterImages) {
-        pageWarnings.push(`Source page ${pageNumber} contains raster imagery; diagrams must be checked against the original paper.`);
+        pageWarnings.push(
+          `Source page ${pageNumber} contains raster imagery; diagrams must be checked against the original paper.`,
+        );
       }
-      pages.push({ page: pageNumber, text: pageText, questionRegions, confidence, ocrUsed, hasTextLayer, hasRasterImages, warnings: pageWarnings });
+      pages.push({
+        page: pageNumber,
+        text: pageText,
+        questionRegions,
+        confidence,
+        ocrUsed,
+        hasTextLayer,
+        hasRasterImages,
+        warnings: pageWarnings,
+      });
       warnings.push(...pageWarnings);
       page.cleanup();
     }

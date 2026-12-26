@@ -604,18 +604,21 @@ export async function runIngestion(supabase: NewsroomSupabase, options: IngestOp
       sourceUrl: canonical,
     });
 
-    const gate = runQualityGate({
-      title: item.title,
-      excerpt,
-      body,
-      category: classification.category,
-      sourceUrl: canonical,
-      sourceName: source.name,
-      imageUrl: item.imageUrl,
-      publishedAt: item.publishedAt,
-      sourceTier: source.tier,
-      relevanceScore: classification.score,
-    }, { now: now() });
+    const gate = runQualityGate(
+      {
+        title: item.title,
+        excerpt,
+        body,
+        category: classification.category,
+        sourceUrl: canonical,
+        sourceName: source.name,
+        imageUrl: item.imageUrl,
+        publishedAt: item.publishedAt,
+        sourceTier: source.tier,
+        relevanceScore: classification.score,
+      },
+      { now: now() },
+    );
 
     if (!gate.passed) {
       record('rejected', `quality_gate:${gate.errors[0] || 'failed'}`, classification.category);

@@ -133,7 +133,13 @@ same Express app. The bundled server and its source map go to `build/`, outside
 the publish directory, and must not be published as static assets.
 
 `Dockerfile` builds the same two outputs for a long-running Node host. Netlify is
-the only production target. See [docs/DEPLOYMENT_DECISION.md](docs/DEPLOYMENT_DECISION.md),
+the only production target. A hosted **staging** environment also exists — the
+Vercel project `edureach-hub-staging` (`api/index.ts` adapter, `vercel.json`)
+against its own Supabase project — for QA on disposable data; it is noindex,
+holds staging credentials only, and is never promoted (promotion is merged
+`main`, which Netlify builds). Verify it with `npm run staging:check`; see
+[docs/operations/STAGING_ENVIRONMENT.md](docs/operations/STAGING_ENVIRONMENT.md).
+See [docs/DEPLOYMENT_DECISION.md](docs/DEPLOYMENT_DECISION.md),
 [docs/NETLIFY_PRODUCTION_SETUP.md](docs/NETLIFY_PRODUCTION_SETUP.md) and
 [docs/operations/ENVIRONMENTS.md](docs/operations/ENVIRONMENTS.md) for which
 Supabase project each environment uses.

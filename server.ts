@@ -1069,7 +1069,8 @@ app.patch('/api/admin/cbt/exams/:examId', requireCapability('cbt.manage'), async
       patch.duration_minutes = duration;
     }
     if (req.body?.calculator_allowed !== undefined) {
-      if (typeof req.body.calculator_allowed !== 'boolean') return res.status(400).json({ error: 'Calculator permission must be true or false.' });
+      if (typeof req.body.calculator_allowed !== 'boolean')
+        return res.status(400).json({ error: 'Calculator permission must be true or false.' });
       patch.calculator_allowed = req.body.calculator_allowed;
     }
     if (req.body?.is_active !== undefined) patch.is_active = req.body.is_active === true;
@@ -5462,7 +5463,12 @@ app.get('/api/admin/subject-catalogue/audit', requireCapability('cbt.read'), asy
       const { data: catalogRows } = await supabase
         .from('cbt_subject_catalog')
         .select('id,exam_body,subject_name,active');
-      for (const row of (catalogRows || []) as Array<{ id: number; exam_body: string; subject_name: string; active: boolean }>) {
+      for (const row of (catalogRows || []) as Array<{
+        id: number;
+        exam_body: string;
+        subject_name: string;
+        active: boolean;
+      }>) {
         dbRowsByKey.set(`${row.exam_body}::${slugify(row.subject_name)}`, { id: row.id, active: row.active });
       }
 
@@ -5732,13 +5738,7 @@ app.post('/api/cbt/exams/:examId/attempts', rateLimitFor(RATE_LIMIT_RULES.cbtSta
     // owner-readable paper is embedded; anything else stays a normal
     // follow-up load.
     try {
-      const bundle = await loadCbtPaperBundle(
-        supabase,
-        rpcSupabase,
-        String(row.attempt_id),
-        user.id,
-        cbtV2Mode(),
-      );
+      const bundle = await loadCbtPaperBundle(supabase, rpcSupabase, String(row.attempt_id), user.id, cbtV2Mode());
       if (bundle.status === 200) responseBody.paper = bundle.body;
     } catch {
       // The hall loads the paper itself.
@@ -6083,7 +6083,9 @@ app.get('/api/cbt/v2/attempts/:attemptId/state', async (req, res) => {
     if (!CBT_V2_UUID.test(req.params.attemptId)) return res.status(400).json({ error: 'Invalid attempt.' });
     const { data, error } = await supabase
       .from('cbt_attempts')
-      .select('id,user_id,exam_id,protocol,status,answers_draft,review_marks,candidate_answer_revision,question_ids,expires_at')
+      .select(
+        'id,user_id,exam_id,protocol,status,answers_draft,review_marks,candidate_answer_revision,question_ids,expires_at',
+      )
       .eq('id', req.params.attemptId)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -6110,8 +6112,12 @@ app.get('/api/cbt/v2/attempts/:attemptId/state', async (req, res) => {
       !draft ||
       typeof draft !== 'object' ||
       Array.isArray(draft) ||
-      !reviewMarks || typeof reviewMarks !== 'object' || Array.isArray(reviewMarks) ||
-      Object.entries(reviewMarks).some(([position, value]) => !/^[1-9]\d*$/.test(position) || Number(position) > paper.length || value !== true) ||
+      !reviewMarks ||
+      typeof reviewMarks !== 'object' ||
+      Array.isArray(reviewMarks) ||
+      Object.entries(reviewMarks).some(
+        ([position, value]) => !/^[1-9]\d*$/.test(position) || Number(position) > paper.length || value !== true,
+      ) ||
       Object.entries(draft).some(
         ([position, value]) =>
           !/^[1-9]\d*$/.test(position) ||
@@ -6126,7 +6132,16 @@ app.get('/api/cbt/v2/attempts/:attemptId/state', async (req, res) => {
     }
     // The client must be able to verify the frozen ID-to-position mapping
     // before replaying any persisted question operation.
-    return res.json({ protocol: 2, revision, answers: draft, reviewMarks, status: data.status, questionIds: paper, expiresAt: data.expires_at, serverTime: new Date().toISOString() });
+    return res.json({
+      protocol: 2,
+      revision,
+      answers: draft,
+      reviewMarks,
+      status: data.status,
+      questionIds: paper,
+      expiresAt: data.expires_at,
+      serverTime: new Date().toISOString(),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (/Authentication required|Invalid or expired session/i.test(message))
@@ -6324,35 +6339,66 @@ app.patch('/api/cbt/v2/attempts/:attemptId/review', async (req, res) => {
     const token = req.header('authorization')?.slice('Bearer '.length).trim() || '';
     const callerDb = getUserScopedSupabase(token);
     if (!callerDb) return res.status(503).json({ error: 'CBT authorization is unavailable.' });
-    const { protocol, expectedRevision, operationKey, questionId, marked, sessionId, sessionGeneration } = req.body || {};
-    if (protocol !== 2 || !CBT_V2_UUID.test(req.params.attemptId) || !CBT_V2_UUID.test(String(operationKey || '')) ||
-        !CBT_V2_UUID.test(String(questionId || '')) || typeof marked !== 'boolean' ||
-        !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !CBT_V2_UUID.test(String(sessionId || '')) ||
-        !Number.isSafeInteger(sessionGeneration) || sessionGeneration < 1)
+    const { protocol, expectedRevision, operationKey, questionId, marked, sessionId, sessionGeneration } =
+      req.body || {};
+    if (
+      protocol !== 2 ||
+      !CBT_V2_UUID.test(req.params.attemptId) ||
+      !CBT_V2_UUID.test(String(operationKey || '')) ||
+      !CBT_V2_UUID.test(String(questionId || '')) ||
+      typeof marked !== 'boolean' ||
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      !CBT_V2_UUID.test(String(sessionId || '')) ||
+      !Number.isSafeInteger(sessionGeneration) ||
+      sessionGeneration < 1
+    )
       return res.status(400).json({ error: 'Invalid review operation.' });
-    if (!(await v2AttemptAccessible(caller, req.params.attemptId, caller.user.id))) return res.status(404).json({ error: 'CBT attempt not found.' });
+    if (!(await v2AttemptAccessible(caller, req.params.attemptId, caller.user.id)))
+      return res.status(404).json({ error: 'CBT attempt not found.' });
     const { data, error } = await callerDb.rpc('cbt_v2_review_gateway', {
-      p_attempt: req.params.attemptId, p_question: questionId, p_marked: marked,
-      p_expected_revision: expectedRevision, p_operation_key: operationKey,
-      p_session: sessionId, p_generation: sessionGeneration,
+      p_attempt: req.params.attemptId,
+      p_question: questionId,
+      p_marked: marked,
+      p_expected_revision: expectedRevision,
+      p_operation_key: operationKey,
+      p_session: sessionId,
+      p_generation: sessionGeneration,
     });
     if (error) {
-      if (error.code === 'P0001' && error.message === 'CBT attempt not found.') return res.status(404).json({ error: 'CBT attempt not found.' });
-      if (error.code === 'P0001' && ['CBT attempt is not active.', 'CBT protocol mismatch.', 'Question is not in this paper.'].includes(error.message))
+      if (error.code === 'P0001' && error.message === 'CBT attempt not found.')
+        return res.status(404).json({ error: 'CBT attempt not found.' });
+      if (
+        error.code === 'P0001' &&
+        ['CBT attempt is not active.', 'CBT protocol mismatch.', 'Question is not in this paper.'].includes(
+          error.message,
+        )
+      )
         return res.status(409).json({ error: error.message });
       if (error.code === 'P0001' && error.message === 'CBT writing session is no longer active.')
         return res.status(409).json({ protocol: 2, outcome: 'closed' });
       return res.status(503).json({ error: 'Unable to confirm this review marker.' });
     }
-    if (!data || typeof data !== 'object' || !['accepted','replayed','conflict','expired','closed'].includes(data.outcome) ||
-        !Number.isSafeInteger(Number(data.revision)) || Number(data.revision) < 0 || typeof data.status !== 'string' ||
-        !data.reviewMarks || typeof data.reviewMarks !== 'object' || Array.isArray(data.reviewMarks) ||
-        Object.entries(data.reviewMarks).some(([position, value]) => !/^[1-9]\d*$/.test(position) || value !== true))
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !['accepted', 'replayed', 'conflict', 'expired', 'closed'].includes(data.outcome) ||
+      !Number.isSafeInteger(Number(data.revision)) ||
+      Number(data.revision) < 0 ||
+      typeof data.status !== 'string' ||
+      !data.reviewMarks ||
+      typeof data.reviewMarks !== 'object' ||
+      Array.isArray(data.reviewMarks) ||
+      Object.entries(data.reviewMarks).some(([position, value]) => !/^[1-9]\d*$/.test(position) || value !== true)
+    )
       return res.status(503).json({ error: 'Unable to confirm this review marker.' });
-    return res.status(['conflict','expired','closed'].includes(data.outcome) ? 409 : 200).json({ protocol: 2, ...data });
+    return res
+      .status(['conflict', 'expired', 'closed'].includes(data.outcome) ? 409 : 200)
+      .json({ protocol: 2, ...data });
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
-    if (/Authentication required|Invalid or expired session/i.test(message)) return res.status(401).json({ error: 'Please sign in again.' });
+    if (/Authentication required|Invalid or expired session/i.test(message))
+      return res.status(401).json({ error: 'Please sign in again.' });
     if (/permission/i.test(message)) return res.status(403).json({ error: 'Permission denied.' });
     return res.status(503).json({ error: 'Unable to confirm this review marker.' });
   }
@@ -6390,7 +6436,7 @@ async function loadCbtPaperBundle(
     selected_subjects: string[] | null;
     mode: string;
     duration_minutes: number | null;
-        calculator_allowed?: boolean;
+    calculator_allowed?: boolean;
     programme: unknown;
     subject_plan: unknown[] | null;
     question_ids: unknown;
@@ -6514,7 +6560,9 @@ async function loadCbtPaperBundle(
   if (frozenIds.length) {
     const { data: contentRows, error: contentError } = await supabase
       .from('exam_questions')
-      .select('id,shared_passage,source_page,diagram_regions,import_id,review_status,answer_verification_status,question_verification_status')
+      .select(
+        'id,shared_passage,source_page,diagram_regions,import_id,review_status,answer_verification_status,question_verification_status',
+      )
       .in('id', frozenIds)
       .eq('exam_id', attemptRow.exam_id)
       .eq('review_status', 'approved')
@@ -6526,16 +6574,20 @@ async function loadCbtPaperBundle(
     for (const row of paper) {
       const content = contentById.get(row.question_id.toLowerCase());
       if (!content) return fail(409, 'This attempt requires review because question content could not be verified.');
-      row.shared_passage = typeof content.shared_passage === 'string' && content.shared_passage.trim()
-        ? content.shared_passage
-        : null;
+      row.shared_passage =
+        typeof content.shared_passage === 'string' && content.shared_passage.trim() ? content.shared_passage : null;
       const regions = Array.isArray(content.diagram_regions) ? content.diagram_regions : [];
       if (regions.length) {
         row.figures = [];
         for (const [index, raw] of regions.entries()) {
-          const region = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+          const region = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
           const altText = typeof region.altText === 'string' ? region.altText.trim() : '';
-          if (altText.length < 8 || !content.import_id || !Number.isInteger(content.source_page) || Number(content.source_page) < 1)
+          if (
+            altText.length < 8 ||
+            !content.import_id ||
+            !Number.isInteger(content.source_page) ||
+            Number(content.source_page) < 1
+          )
             return fail(409, 'This attempt requires review because a question figure is incomplete.');
           row.figures.push({
             url: `/api/cbt/attempts/${encodeURIComponent(attemptId)}/questions/${encodeURIComponent(row.question_id)}/figures/${index}`,
@@ -6618,39 +6670,78 @@ app.get('/api/cbt/attempts/:attemptId/questions/:questionId/figures/:figureIndex
     const v2Mode = cbtV2Mode();
     const bundle = await loadCbtPaperBundle(supabase, rpcSupabase, req.params.attemptId, user.id, v2Mode);
     if (bundle.status !== 200) return res.status(404).json({ error: 'Question figure not found.' });
-    const body = bundle.body as { questions?: Array<{ id: string; figures?: Array<{ url: string; altText: string }> }> };
+    const body = bundle.body as {
+      questions?: Array<{ id: string; figures?: Array<{ url: string; altText: string }> }>;
+    };
     const question = body.questions?.find((item) => item.id.toLowerCase() === req.params.questionId.toLowerCase());
     const figure = question?.figures?.[figureIndex];
     if (!figure) return res.status(404).json({ error: 'Question figure not found.' });
-    const { data: row, error } = await supabase.from('exam_questions')
-      .select('id,import_id,source_page,diagram_regions,review_status,answer_verification_status,question_verification_status')
-      .eq('id', req.params.questionId).maybeSingle();
+    const { data: row, error } = await supabase
+      .from('exam_questions')
+      .select(
+        'id,import_id,source_page,diagram_regions,review_status,answer_verification_status,question_verification_status',
+      )
+      .eq('id', req.params.questionId)
+      .maybeSingle();
     if (error) throw error;
-    if (!row || row.review_status !== 'approved' || row.answer_verification_status !== 'verified' ||
-        row.question_verification_status !== 'approved_for_publication' || !row.import_id ||
-        !Number.isInteger(row.source_page) || !Array.isArray(row.diagram_regions))
+    if (
+      !row ||
+      row.review_status !== 'approved' ||
+      row.answer_verification_status !== 'verified' ||
+      row.question_verification_status !== 'approved_for_publication' ||
+      !row.import_id ||
+      !Number.isInteger(row.source_page) ||
+      !Array.isArray(row.diagram_regions)
+    )
       return res.status(404).json({ error: 'Question figure not found.' });
     const region = row.diagram_regions[figureIndex] as Record<string, unknown> | undefined;
     if (!region || typeof region.altText !== 'string' || region.altText.trim().length < 8)
       return res.status(404).json({ error: 'Question figure not found.' });
-    const { data: source, error: sourceError } = await supabase.from('question_imports')
+    const { data: source, error: sourceError } = await supabase
+      .from('question_imports')
       .select('storage_path,mime_type')
-      .eq('id', row.import_id).maybeSingle();
+      .eq('id', row.import_id)
+      .maybeSingle();
     if (sourceError) throw sourceError;
-    if (!source?.storage_path || !String(source.mime_type || '').toLowerCase().includes('pdf'))
+    if (
+      !source?.storage_path ||
+      !String(source.mime_type || '')
+        .toLowerCase()
+        .includes('pdf')
+    )
       return res.status(404).json({ error: 'Question figure not found.' });
-    const { data: file, error: downloadError } = await supabase.storage.from('past-questions').download(source.storage_path);
+    const { data: file, error: downloadError } = await supabase.storage
+      .from('past-questions')
+      .download(source.storage_path);
     if (downloadError || !file) throw downloadError || new Error('Reviewed source file unavailable.');
     const bytes = Buffer.from(await file.arrayBuffer());
     if (!isPdfBuffer(bytes)) return res.status(415).json({ error: 'The reviewed figure source is unavailable.' });
-    const png = await renderPdfRegionPreview(bytes, Number(row.source_page), region as {
-      x: number; y: number; width: number; height: number; coordinateSpace: 'normalized_page';
-    });
-    return res.status(200).type('png').set('Cache-Control', 'private, no-store').set('X-Content-Type-Options', 'nosniff').send(png);
+    const png = await renderPdfRegionPreview(
+      bytes,
+      Number(row.source_page),
+      region as {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        coordinateSpace: 'normalized_page';
+      },
+    );
+    return res
+      .status(200)
+      .type('png')
+      .set('Cache-Control', 'private, no-store')
+      .set('X-Content-Type-Options', 'nosniff')
+      .send(png);
   } catch (error) {
-    log.error('cbt.figure_delivery_failed', { request_id: res.locals?.requestId, attempt_id: req.params.attemptId, ...errorFacts(error) });
+    log.error('cbt.figure_delivery_failed', {
+      request_id: res.locals?.requestId,
+      attempt_id: req.params.attemptId,
+      ...errorFacts(error),
+    });
     const message = error instanceof Error ? error.message : '';
-    if (/Authentication required|Invalid or expired session/i.test(message)) return res.status(401).json({ error: 'Please sign in again.' });
+    if (/Authentication required|Invalid or expired session/i.test(message))
+      return res.status(401).json({ error: 'Please sign in again.' });
     if (/permission/i.test(message)) return res.status(403).json({ error: 'Permission denied.' });
     return res.status(503).json({ error: 'Unable to load this question figure.' });
   }
@@ -6821,7 +6912,12 @@ app.get('/api/cbt/attempts/:attemptId/questions/:questionId/figure/:figureIndex'
       .eq('user_id', user.id)
       .maybeSingle();
     if (attemptError) return res.status(503).json({ error: 'Unable to load this completed attempt.' });
-    if (!attempt || attempt.status !== 'submitted' || !Array.isArray(attempt.question_ids) || !attempt.question_ids.includes(req.params.questionId))
+    if (
+      !attempt ||
+      attempt.status !== 'submitted' ||
+      !Array.isArray(attempt.question_ids) ||
+      !attempt.question_ids.includes(req.params.questionId)
+    )
       return res.status(404).json({ error: 'CBT review figure not found.' });
 
     const supabase = getServerSupabase();
@@ -6831,22 +6927,40 @@ app.get('/api/cbt/attempts/:attemptId/questions/:questionId/figure/:figureIndex'
       .eq('id', req.params.questionId)
       .eq('exam_id', attempt.exam_id)
       .maybeSingle();
-    if (questionError || !question || !question.import_id || !question.source_page || !Array.isArray(question.diagram_regions))
+    if (
+      questionError ||
+      !question ||
+      !question.import_id ||
+      !question.source_page ||
+      !Array.isArray(question.diagram_regions)
+    )
       return res.status(404).json({ error: 'The source figure is unavailable.' });
     const figure = question.diagram_regions[figureIndex] as Record<string, unknown> | undefined;
-    const region = figure?.region && typeof figure.region === 'object' ? figure.region as Record<string, unknown> : figure;
-    if (!region || region.coordinateSpace !== 'normalized_page' || ![region.x, region.y, region.width, region.height].every((value) => Number.isFinite(Number(value))))
+    const region =
+      figure?.region && typeof figure.region === 'object' ? (figure.region as Record<string, unknown>) : figure;
+    if (
+      !region ||
+      region.coordinateSpace !== 'normalized_page' ||
+      ![region.x, region.y, region.width, region.height].every((value) => Number.isFinite(Number(value)))
+    )
       return res.status(404).json({ error: 'The reviewed figure region is unavailable.' });
     const { data: imported, error: importError } = await supabase
       .from('question_imports')
       .select('storage_path')
       .eq('id', question.import_id)
       .maybeSingle();
-    if (importError || !imported?.storage_path) return res.status(404).json({ error: 'The source figure is unavailable.' });
-    const { data: file, error: downloadError } = await supabase.storage.from('past-questions').download(imported.storage_path);
+    if (importError || !imported?.storage_path)
+      return res.status(404).json({ error: 'The source figure is unavailable.' });
+    const { data: file, error: downloadError } = await supabase.storage
+      .from('past-questions')
+      .download(imported.storage_path);
     if (downloadError || !file) return res.status(404).json({ error: 'The source figure is unavailable.' });
     const image = await renderPdfRegionPreview(Buffer.from(await file.arrayBuffer()), question.source_page, {
-      x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height), coordinateSpace: 'normalized_page',
+      x: Number(region.x),
+      y: Number(region.y),
+      width: Number(region.width),
+      height: Number(region.height),
+      coordinateSpace: 'normalized_page',
     });
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -6854,7 +6968,8 @@ app.get('/api/cbt/attempts/:attemptId/questions/:questionId/figure/:figureIndex'
   } catch (error) {
     log.error('cbt.review_figure_failed', { request_id: res.locals?.requestId, ...errorFacts(error) });
     const message = error instanceof Error ? error.message : '';
-    if (/Authentication|required|session/i.test(message)) return res.status(401).json({ error: 'Please sign in to view this result.' });
+    if (/Authentication|required|session/i.test(message))
+      return res.status(401).json({ error: 'Please sign in to view this result.' });
     res.status(503).json({ error: 'Unable to load this review figure.' });
   }
 });
@@ -7365,7 +7480,11 @@ app.post('/api/cbt/guest-submit', rateLimitFor(RATE_LIMIT_RULES.guestCbtSubmit),
 app.post('/api/cbt/submit', async (req, res) => {
   try {
     const { supabase, rpcSupabase, user } = await requireUser(req, 'cbt.attempt');
-    const protocol = await readOwnedCbtProtocol(supabase, String((req.body as { attemptId?: string } | undefined)?.attemptId || ''), user.id);
+    const protocol = await readOwnedCbtProtocol(
+      supabase,
+      String((req.body as { attemptId?: string } | undefined)?.attemptId || ''),
+      user.id,
+    );
     if (rejectLegacyRouteForV2(res, protocol)) return;
     // `examId` is still accepted for older clients but no longer used: the
     // attempt id is the identity, and the RPC resolves its exam, paper and

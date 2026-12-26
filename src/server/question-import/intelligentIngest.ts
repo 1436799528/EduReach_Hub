@@ -3,12 +3,7 @@ import { resolveSubject, type ExamBody } from '../../lib/subjectCatalogue';
 export type DocumentType = 'question_paper' | 'answer_key' | 'marking_scheme' | 'question_bank';
 export type QuestionType = 'mcq' | 'numerical' | 'short_answer' | 'theory' | 'comprehension';
 export type AnswerProvenance = 'OFFICIAL_KEY' | 'AI_GENERATED' | 'HUMAN_VERIFIED' | 'UNVERIFIED';
-export type AnswerVerificationStatus =
-  | 'verified'
-  | 'needs_review'
-  | 'conflicting'
-  | 'unanswered'
-  | 'unsupported_type';
+export type AnswerVerificationStatus = 'verified' | 'needs_review' | 'conflicting' | 'unanswered' | 'unsupported_type';
 
 export interface DetectedDocumentMetadata {
   examBody: ExamBody | null;
@@ -409,7 +404,11 @@ export async function processAiBatch(
   examBody: string,
   subject: string,
   batchSize = Math.max(1, Number(process.env.AI_MAX_ITEMS_PER_IMPORT || 25)),
-  generator: (item: SegmentedQuestion, examBody: string, subject: string) => Promise<SegmentedQuestion> = generateAiAnswerProposal,
+  generator: (
+    item: SegmentedQuestion,
+    examBody: string,
+    subject: string,
+  ) => Promise<SegmentedQuestion> = generateAiAnswerProposal,
 ): Promise<AiBatchSummary> {
   const result: SegmentedQuestion[] = [...items];
   let aiGeneratedCount = 0;
@@ -417,7 +416,9 @@ export async function processAiBatch(
 
   const eligibleIndices = result
     .map((item, idx) => ({ item, idx }))
-    .filter(({ item }) => !item.correctOption && item.answerProvenance === 'UNVERIFIED' && item.questionType !== 'theory')
+    .filter(
+      ({ item }) => !item.correctOption && item.answerProvenance === 'UNVERIFIED' && item.questionType !== 'theory',
+    )
     .map(({ idx }) => idx);
 
   for (let offset = 0; offset < eligibleIndices.length; offset += batchSize) {

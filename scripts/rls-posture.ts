@@ -643,7 +643,15 @@ export const RLS_POSTURE: TablePosture[] = [
   // server/API path (or retained for compatibility). They have no anon or
   // authenticated table grants. Preserve the current closed ACL posture rather
   // than treating their lack of RLS as an accidental client exposure.
-  ...(['cbt_subject_aliases', 'cbt_subject_groups', 'course_subject_requirements', 'exam_question_orphans', 'post_utme_institution_subjects'] as const).map((table) => ({
+  ...(
+    [
+      'cbt_subject_aliases',
+      'cbt_subject_groups',
+      'course_subject_requirements',
+      'exam_question_orphans',
+      'post_utme_institution_subjects',
+    ] as const
+  ).map((table) => ({
     table,
     access: 'server-only' as const,
     anon: NONE,
@@ -816,7 +824,10 @@ export function comparePosture(actual: ActualPosture[]): Finding[] {
       findings.push({ table: expected.table, problem: 'RLS is disabled' });
     }
     if (expected.requiresRls === false && row.rls) {
-      findings.push({ table: expected.table, problem: 'closed legacy posture changed: RLS is enabled; update the reviewed classification' });
+      findings.push({
+        table: expected.table,
+        problem: 'closed legacy posture changed: RLS is enabled; update the reviewed classification',
+      });
     }
     const samePrivileges = (a: Privilege[], b: Privilege[]) =>
       a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');

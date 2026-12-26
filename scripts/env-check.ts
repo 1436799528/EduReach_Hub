@@ -20,6 +20,9 @@ import 'dotenv/config';
 /** The project named as production in docs/audit and docs/operations. */
 export const PRODUCTION_PROJECT_REF = 'gjdfatwcoosyuhakrrhh';
 
+/** The staging project (`EduReach-Hub-Staging`, eu-central-1). Public identifier. */
+export const STAGING_PROJECT_REF = 'kilkvajanoesqtzclsrs';
+
 export type ProjectKind = 'production' | 'staging-or-other' | 'unconfigured' | 'ambiguous';
 
 export interface ProjectVerdict {

@@ -131,6 +131,7 @@ async function openNavigator(page: Page) {
 }
 
 test('local candidate walks through configured setup, frozen paper, recovery, content, and result', async ({ page }) => {
+  test.skip(process.env.PLAYWRIGHT_JAMB_UI !== '1', 'Run with the isolated mocked JAMB UI build.');
   test.setTimeout(120_000);
   const fixture = await installCandidate(page);
   await page.goto('/cbt/setup/waec');
@@ -231,7 +232,7 @@ test('local candidate walks through configured setup, frozen paper, recovery, co
   await expect(page.getByText('Open larger figure view', { exact: true })).toBeVisible();
 
   await openNavigator(page);
-  await page.getByRole('button', { name: /Question 5, Chemistry/ }).click();
+  await page.getByRole('button', { name: /Question 1 of 1 in Chemistry/ }).click();
   await selectedQuestion(page, questions[4].text);
   await expect(page.getByRole('img', { name: /Synthetic chemistry illustration/ })).toBeVisible();
   await page.getByRole('tab', { name: /Biology/ }).click();
@@ -260,12 +261,12 @@ test('local candidate walks through configured setup, frozen paper, recovery, co
   await selectedQuestion(page, questions[6].text);
   expect(fixture.attempts.filter((entry) => entry.path.endsWith('/attempts') && entry.method === 'POST')).toHaveLength(1);
   await openNavigator(page);
-  await page.getByRole('button', { name: /Question 1, Mathematics/ }).click();
+  await page.getByRole('button', { name: /Question 1 of 3 in Mathematics/ }).click();
   await selectedQuestion(page, questions[0].text);
   await expect(page.getByRole('button', { name: 'Marked for review', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(fixture.savedAnswers['1']).toBe(0);
   await openNavigator(page);
-  await page.getByRole('button', { name: /Question 7, Biology/ }).click();
+  await page.getByRole('button', { name: /Question 2 of 2 in Biology/ }).click();
   await selectedQuestion(page, questions[6].text);
   await page.getByRole('tab', { name: /Use of English/ }).click();
   await selectedQuestion(page, questions[7].text);
@@ -278,7 +279,7 @@ test('local candidate walks through configured setup, frozen paper, recovery, co
 
   // Confirm a real 16:9 figure retains its intrinsic ratio and fits each requested viewport.
   await openNavigator(page);
-  await page.getByRole('button', { name: /Question 3, Mathematics/ }).click();
+  await page.getByRole('button', { name: /Question 3 of 3 in Mathematics/ }).click();
   await selectedQuestion(page, questions[2].text);
   const graph = page.getByRole('img', { name: /Synthetic mathematics graph/ });
   await expect.poll(() => graph.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(640);
@@ -301,13 +302,27 @@ test('local candidate walks through configured setup, frozen paper, recovery, co
   }
 
   // Finish through answer selection, submit confirmation, and saved result route.
-  for (let index = 8; index >= 0; index -= 1) {
+  // Palette numbers restart per subject (JAMB-style), so each stop names
+  // its own subject: [subject, number within subject, subject total],
+  // visited in reverse global paper order.
+  const paletteStops: Array<[string, number, number]> = [
+    ['Use of English', 2, 2],
+    ['Use of English', 1, 2],
+    ['Biology', 2, 2],
+    ['Biology', 1, 2],
+    ['Chemistry', 1, 1],
+    ['Physics', 1, 1],
+    ['Mathematics', 3, 3],
+    ['Mathematics', 2, 3],
+    ['Mathematics', 1, 3],
+  ];
+  for (const [subject, number, total] of paletteStops) {
     await openNavigator(page);
-    await page.getByRole('button', { name: new RegExp(`Question ${index + 1},`) }).click();
+    await page.getByRole('button', { name: new RegExp(`Question ${number} of ${total} in ${subject}`) }).click();
     await selectAnswer(page, 0);
   }
   await openNavigator(page);
-  await page.getByRole('button', { name: /Question 9, Use of English/ }).click();
+  await page.getByRole('button', { name: /Question 2 of 2 in Use of English/ }).click();
   await page.getByRole('button', { name: 'Submit Examination', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: 'Submit examination?' });
   await expect(confirmation).toBeVisible();
